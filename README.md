@@ -1,0 +1,54 @@
+# timeBuzzer Zeiterfassung
+
+Eigenes Python-Programm für den **timeBuzzer** (Dreh-/Drückknopf), unabhängig von der Hersteller-App.
+Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-Datei
+(z. B. zum späteren Übertrag nach ZEP).
+
+## Funktionen
+
+- **Drücken:** Projekt wählen → Vorgang wählen → Erfassung startet (LED grün, kurzes Info-Popup)
+- **Erneut drücken:** fortsetzen / beenden und behalten / beenden und löschen –
+  Datum, Von, Bis, Einsatzort (Remote / DE – außer Haus) und Bemerkung editierbar
+- **Doppelklick:** Übersicht *Heute* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik
+- **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
+- Projekte/Vorgänge per Auge-Symbol aus- und einblenden
+- Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
+- Optional: Info-Popup bei Annäherung der Hand (Annäherungssensor, CC 81)
+
+Der timeBuzzer meldet sich als USB-MIDI-Gerät: Drehrad = CC 80, Annäherung = CC 81,
+LEDs = CC 70–78, Knopf wird mit `--learn` angelernt.
+
+## Installation
+
+Voraussetzung: Python mit tkinter. **Windows: Python 3.12** (für `python-rtmidi` gibt es neuere fertige Pakete nicht).
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt        # Windows: .venv\Scripts\pip ...
+cp config.example.json config.json
+cp projects.example.json projects.json            # eigene Projekte eintragen
+.venv/bin/python buzzer_zep.py --learn            # Knopf anlernen (Hersteller-App vorher beenden)
+.venv/bin/python buzzer_zep.py
+```
+
+Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
+
+### Autostart
+
+- **Windows:** `windows/buzzer_start.vbs` neben `buzzer_zep.py` legen, Verknüpfung in `shell:startup`.
+  Beenden mit `windows/buzzer_stop.vbs`. Ausgaben in `buzzer.log`.
+  Die venv darf auch unter `%LOCALAPPDATA%\buzzer_zep\venv` liegen (empfohlen bei OneDrive-Ordnern).
+- **macOS:** Pfade in `mac/de.buzzer.zep.plist` anpassen, nach `~/Library/LaunchAgents/` kopieren,
+  `launchctl load ~/Library/LaunchAgents/de.buzzer.zep.plist`.
+
+## Dateien
+
+| Datei | Inhalt | im Repo |
+|---|---|---|
+| `buzzer_zep.py` | das Programm | ja |
+| `config.example.json` / `config.json` | Einstellungen | nur Beispiel |
+| `projects.example.json` / `projects.json` | Projekte und Vorgänge | nur Beispiel |
+| `buchungen.csv` | Buchungen (`;`-getrennt, Excel-tauglich) | nein |
+| `state.json`, `last.json`, `buzzer.log` | Laufzeitdaten | nein |
+
+Persönliche Dateien sind per `.gitignore` ausgeschlossen.

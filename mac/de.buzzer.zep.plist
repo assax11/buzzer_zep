@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>de.buzzer.zep</string>
+    <key>ProgramArguments</key>
+    <array>
+        <!-- Pfade anpassen: `which python3` und Ablageort des Skripts -->
+        <string>/opt/homebrew/bin/python3</string>
+        <string>/Users/DEIN_NAME/buzzer_zep/buzzer_zep.py</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/buzzer_zep.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/buzzer_zep.log</string>
+</dict>
+</plist>

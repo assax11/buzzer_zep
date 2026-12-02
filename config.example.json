@@ -1,0 +1,31 @@
+{
+  "midi_name": "timeBuzzer",
+  "bounce_s": 0.08,
+  "double_press_s": 0.4,
+  "wheel_step": 1,
+  "wheel_accel": true,
+  "wheel_invert": false,
+  "picker_timeout_s": 30,
+  "overview_timeout_s": 60,
+  "start_popup_s": 1.5,
+  "touch_popup": true,
+  "touch_active_low": true,
+  "touch_hide_delay_s": 1.0,
+  "blink_ms": 400,
+  "idle_pulse": true,
+  "idle_pulse_s": 2.5,
+  "idle_min": 0.35,
+  "idle_color": [
+    127,
+    90,
+    0
+  ],
+  "booking": {
+    "activity_id": "10",
+    "billable": true,
+    "round_minutes": 15,
+    "default_note": "",
+    "show_summary": true,
+    "work_location": "remote"
+  }
+}

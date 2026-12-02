@@ -1,0 +1,1966 @@
+#!/usr/bin/env python3
+"""
+buzzer_zep.py – timeBuzzer als Stempeluhr: Projekt/Vorgang am Drehrad wählen, Zeiten in eine CSV schreiben.
+
+Ablauf:
+  Drücken  -> Popup "Projekt wählen"   (Drehen = blättern, Drücken = bestätigen)
+           -> Popup "Vorgang wählen"   (entfällt, wenn das Projekt nur einen Vorgang hat)
+           -> Zeiterfassung läuft      (LED grün)
+  Drücken  -> Popup fortsetzen / beenden und behalten / beenden und löschen
+              (Datum, Von, Bis, Einsatzort und Bemerkung editierbar)
+           -> bei Bemerkung: Popup "Buchung prüfen" -> Zeile in buchungen.csv
+  Doppelklick -> Übersicht (Monat / Heute) mit Stunden pro Projekt und Kreisgrafik;
+                 Drehen = Ansicht umschalten, Drücken = schließen. Eine laufende Erfassung läuft weiter.
+  Hand am Knopf (ohne Drücken, Annäherungssensor) -> bei laufender Erfassung Info-Popup
+                 mit Projekt, Vorgang und Dauer; verschwindet, wenn die Hand weggeht.
+
+Aufrufe:
+  python buzzer_zep.py            Normalbetrieb
+  python buzzer_zep.py --learn    Knopf anlernen (schreibt button in config.json)
+  python buzzer_zep.py --listen   rohe MIDI-Events anzeigen (Debug)
+
+Dateien im Skriptordner:
+  config.json      Einstellungen
+  projects.json    Projekte + Vorgänge für die Auswahl ("hidden": true = ausgeblendet)
+  buchungen.csv    gesammelte Buchungen (Excel-tauglich, Trennzeichen ';')
+  state.json       laufende Erfassung (übersteht Neustart/Absturz)
+  last.json        zuletzt gewähltes Projekt/Vorgang und Ende der letzten Buchung
+
+Voraussetzungen:  pip install mido python-rtmidi   (+ tkinter für die Popups)
+Die originale timeBuzzer-App sollte beendet sein.
+"""
+import argparse
+import csv
+import json
+import math
+import re
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import mido
+
+BASE = Path(__file__).resolve().parent
+CONFIG_FILE = BASE / "config.json"
+PROJECTS_FILE = BASE / "projects.json"
+STATE_FILE = BASE / "state.json"
+LAST_FILE = BASE / "last.json"         # zuletzt gewähltes Projekt/Vorgang (Vorauswahl)
+CSV_FILE = BASE / "buchungen.csv"
+CSV_FIELDS = ["date", "from", "to", "duration_h", "project", "task", "note",
+              "project_id", "project_task_id", "activity_id", "billable", "work_location"]
+# Einsatzort = ZEP-Feld "Arbeitsort" (Kürzel wie in ZEP)
+LOCATIONS = [("remote", "Remote"), ("D", "DE – außer Haus")]
+LOCATION_NAMES = {"remote": "remote (erste Tätigkeitsstätte/remote)", "D": "D (Inland außer Haus)"}
+
+MIDI_CHANNEL = 11                      # MIDI-Kanal 12 (mido zählt ab 0)
+CC_WHEEL, CC_PROXIMITY = 80, 81        # Drehrad (absolut 0-127, läuft über) / Annäherung
+CC_LED_FIRST = 70                      # CC 70-78: links/mitte/rechts je R,G,B (0-127)
+
+
+# =========================================================================== Hilfen
+def load_json(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+
+
+def save_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def log(text):
+    line = f"[{datetime.now():%H:%M:%S}] {text}"
+    if sys.stdout is None:              # ohne Konsole (Windows: pythonw.exe) -> in Logdatei
+        try:
+            with (BASE / "buzzer.log").open("a", encoding="utf-8") as f:
+                f.write(f"{datetime.now():%Y-%m-%d} {line}\n")
+        except OSError:
+            pass
+    else:
+        print(line, flush=True)
+
+
+def find_port(names, needle):
+    return next((n for n in names if needle.lower() in n.lower()), None)
+
+
+# =========================================================================== CSV
+def read_csv():
+    if not CSV_FILE.exists():
+        return []
+    with CSV_FILE.open(newline="", encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f, delimiter=";"))
+
+
+def write_csv(rows):
+    with CSV_FILE.open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=CSV_FIELDS, delimiter=";", extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
+DATE_FORMATS = ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y", "%d/%m/%Y", "%d/%m/%y", "%m/%d/%y")
+TIME_FORMATS = ("%H:%M:%S", "%H:%M")
+
+
+def parse_date(v):
+    """Akzeptiert auch das, was Excel/Numbers beim Speichern daraus machen (30.11.26 usw.)."""
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(v.strip(), fmt).date()
+        except ValueError:
+            pass
+    raise ValueError(f"unbekanntes Datum: {v!r}")
+
+
+def parse_time(v):
+    for fmt in TIME_FORMATS:
+        try:
+            return datetime.strptime(v.strip(), fmt).time()
+        except ValueError:
+            pass
+    raise ValueError(f"unbekannte Uhrzeit: {v!r}")
+
+
+def normalize_row(row):
+    """Datum/Uhrzeiten wieder ins Standardformat bringen (2026-11-30 / 09:15:00)."""
+    try:
+        row["date"] = parse_date(row["date"]).isoformat()
+        row["from"] = parse_time(row["from"]).strftime("%H:%M:%S")
+        row["to"] = parse_time(row["to"]).strftime("%H:%M:%S")
+    except (KeyError, ValueError):
+        pass        # unlesbare Zeile unverändert lassen statt sie zu verlieren
+    return row
+
+
+def append_csv(entries, sel):
+    rows = [normalize_row(r) for r in read_csv()]
+    for p in entries:
+        hours = (datetime.strptime(p["to"], "%H:%M:%S")
+                 - datetime.strptime(p["from"], "%H:%M:%S")).total_seconds() / 3600
+        rows.append(dict(p, duration_h=f"{hours:.2f}".replace(".", ","),
+                         project=sel.get("project", ""), task=sel.get("task", ""),
+                         billable="ja" if p.get("billable", True) else "nein"))
+        log(f"✎ CSV: {p['date']} {p['from'][:5]}–{p['to'][:5]}  {sel.get('project', '')[:40]} / "
+            f"{sel.get('task', '')}  {p.get('note', '')}")
+    write_csv(rows)
+
+
+# =========================================================================== Zeitlogik
+def floor_dt(dt, minutes):
+    step = max(1, int(minutes)) * 60
+    midnight = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(seconds=int((dt - midnight).total_seconds() // step) * step)
+
+
+def booking_slot(start, end, minutes, last_end=None):
+    """Beginn auf das Raster abrunden, Dauer immer auf volle Rasterschritte AUFrunden
+    (mindestens ein Schritt). Überschneidet sich der abgerundete Beginn mit der
+    vorherigen Buchung, beginnt die neue Buchung direkt an deren Ende."""
+    step = timedelta(minutes=max(1, int(minutes)))
+    s = floor_dt(start, minutes)
+    if last_end and s < last_end <= start + step:
+        s = last_end
+    n = max(1, -(-(end - start) // step))          # Aufrunden
+    return s, s + n * step
+
+
+def build_entries(start, end, cfg, note, sel, location=None):
+    b = cfg["booking"]
+    entries, cur = [], start
+    while cur < end:
+        nxt = (cur + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        seg_end = min(end, nxt)
+        p = {
+            "date": cur.strftime("%Y-%m-%d"),
+            "from": cur.strftime("%H:%M:%S"),
+            "to": "23:59:59" if seg_end == nxt else seg_end.strftime("%H:%M:%S"),
+            "project_id": sel.get("project_id", ""),
+            "project_task_id": sel.get("task_id", ""),
+            "activity_id": sel.get("activity_id") or b.get("activity_id") or "",
+            "billable": b.get("billable", True),
+            "work_location": location or b.get("work_location", "remote"),
+        }
+        if note:
+            p["note"] = note
+        entries.append(p)
+        cur = seg_end
+    return entries
+
+
+# =========================================================================== LED
+class Led:
+    def __init__(self, port=None):
+        self.port = port
+
+    def set(self, r, g, b):
+        if not self.port:
+            return
+        try:
+            for seg in range(3):
+                for i, v in enumerate((r, g, b)):
+                    self.port.send(mido.Message("control_change", channel=MIDI_CHANNEL,
+                                                control=CC_LED_FIRST + seg * 3 + i, value=v))
+        except Exception:
+            pass
+
+    def flash(self, rgb, phases=9, after=(0, 0, 0)):
+        """Bestätigungsblinken: abwechselnd an/aus, je 0,15 s (9 Phasen = 1,35 s)."""
+        for i in range(phases):
+            self.set(*(rgb if i % 2 == 0 else (0, 0, 0)))
+            time.sleep(0.15)
+        self.set(*after)
+
+
+GREEN, YELLOW, BLUE, RED, ORANGE, OFF = (0, 127, 0), (127, 90, 0), (0, 0, 127), (127, 0, 0), (127, 50, 0), (0, 0, 0)
+
+
+# =========================================================================== Popup
+TIMEOUT = object()      # Callback-Wert bei Zeitüberschreitung (Esc/Schließen liefert None)
+
+
+class Picker:
+    """Einheitliches Popup: optionaler Info-Block, optionales Textfeld, Auswahlliste.
+    Bedienung per Drehrad (move) und Knopf (confirm); Maus/Tastatur gehen auch:
+    Pfeiltasten, Enter, Doppelklick, Esc."""
+
+    FONT = ("Helvetica", 15)
+    FONT_SMALL = ("Helvetica", 13)
+    FONT_TITLE = ("Helvetica", 19, "bold")
+    ACCENT = "#2e7d32"
+
+    def __init__(self, root):
+        import tkinter as tk
+        from tkinter import ttk
+        self.tk, self.ttk, self.root = tk, ttk, root
+        self.win = self.tree = self.entry = None
+        self.items, self.callback, self.last_activity = [], None, 0.0
+        self.entry_text = ""
+        st = ttk.Style(root)
+        st.theme_use("clam")
+        st.configure("Picker.Treeview", font=self.FONT, rowheight=44, borderwidth=0,
+                     background="#ffffff", fieldbackground="#ffffff", foreground="#1b1b1b")
+        st.map("Picker.Treeview", background=[("selected", self.ACCENT)],
+               foreground=[("selected", "#ffffff")])
+        st.layout("Picker.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+
+    def is_open(self):
+        return self.win is not None
+
+    def open(self, title, items, preselect, callback, info=None, entry=None, subtitle=None,
+             on_toggle=None, fields=None, validate=None, on_fields=None, error_items=None,
+             geo_key=None, visual=None):
+        """items: Liste (Spalten, Wert); Spalten = str oder (links, rechts).
+        info: Liste (Bezeichnung, Text) für den Übersichtsblock.
+        entry: Vorbelegung für ein Textfeld (None = kein Textfeld).
+        Optional 3. Element je Eintrag: True/False = Checkbox an/aus (aus = ausgeblendet),
+        on_toggle(wert, neuer_zustand) -> neue items-Liste (Checkbox per Maus umgeschaltet).
+        fields: Liste (Schlüssel, Bezeichnung, Vorbelegung, Breite) für editierbare Felder;
+        validate(werte) -> Fehlertext oder None (geprüft beim Bestätigen, außer Abbrechen/Esc);
+        on_fields(werte) wird bei jeder Eingabe aufgerufen (z. B. um Texte zu aktualisieren).
+        error_items: Optionen, die statt items angezeigt werden, solange die Eingabe ungültig ist
+        (ihre Werte werden ohne Prüfung bestätigt).
+        geo_key: unter diesem Namen Größe/Position merken (None = immer zentriert, Standardgröße)."""
+        tk = self.tk
+        self.close()
+        w = tk.Toplevel(self.root, bg="#f6f7f6")
+        w.title("timeBuzzer")
+        w.attributes("-topmost", True)
+        pad = dict(padx=22)
+
+        self.title_lbl = tk.Label(w, text=title, font=self.FONT_TITLE, bg="#f6f7f6", anchor="w")
+        self.title_lbl.pack(fill="x", pady=(18, 2), **pad)
+        if subtitle:
+            tk.Label(w, text=subtitle, font=self.FONT_SMALL, fg="#5f6b5f", bg="#f6f7f6",
+                     anchor="w", justify="left").pack(fill="x", pady=(0, 6), **pad)
+
+        if info:
+            info_box(w, info).pack(fill="x", pady=(8, 6), **pad)
+        if visual:                               # z. B. Zeitleiste in „Buchung prüfen“
+            visual(w).pack(fill="x", pady=(2, 6), **pad)
+
+        self.fields, self.validate, self.on_fields, self.field_values = {}, validate, on_fields, {}
+        self.choices, self.choice_btns = {}, {}
+        self.normal_items, self.error_items = items, error_items
+        self.error_mode, self.error_job = False, None
+        if fields:
+            box = tk.Frame(w, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
+            box.pack(fill="x", pady=(2, 6), **pad)
+            self.choices, self.choice_btns = {}, {}
+            text_fields = [f for f in fields if len(f) < 5]
+            for f in fields:
+                if len(f) < 5:
+                    continue
+                key, label, default, _, options = f      # Auswahl als Schaltflächen, eigene Zeile
+                tk.Label(box, text=label, font=self.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").grid(
+                    row=1, column=0, sticky="w", padx=(14, 8), pady=(0, 10))
+                bar = tk.Frame(box, bg="#ffffff")
+                bar.grid(row=1, column=1, columnspan=2 * len(text_fields), sticky="w", pady=(0, 10))
+                self.choices[key], self.choice_btns[key] = default, {}
+                for val, text in options:
+                    btn = tk.Label(bar, text=f"  {text}  ", font=self.FONT_SMALL, padx=10, pady=5,
+                                   cursor="hand2")
+                    btn.pack(side="left", padx=(0, 6))
+                    btn.bind("<Button-1>", lambda ev, k=key, v=val: self.set_choice(k, v))
+                    self.choice_btns[key][val] = btn
+                self._style_choice(key)
+            for c, (key, label, default, width) in enumerate(text_fields):
+                tk.Label(box, text=label, font=self.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").grid(
+                    row=0, column=2 * c, sticky="w", padx=(14, 8), pady=10)
+                e = tk.Entry(box, font=self.FONT, width=width, relief="flat", justify="center",
+                             highlightthickness=1, highlightbackground="#cfd5cf",
+                             highlightcolor=self.ACCENT)
+                e.insert(0, default)
+                e.grid(row=0, column=2 * c + 1, sticky="w", ipady=5, padx=(0, 10), pady=10)
+                e.bind("<Return>", lambda ev: self.confirm())
+                e.bind("<KeyRelease>", lambda ev: self._fields_changed())
+                self.fields[key] = e
+            self.field_error = tk.Label(box, text="", font=self.FONT_SMALL, fg="#c62828",
+                                        bg="#ffffff", anchor="w")
+            self.field_error.grid(row=2, column=0, columnspan=2 * len(fields), sticky="w",
+                                  padx=14, pady=(0, 8))
+            self.field_error.grid_remove()        # nur sichtbar, wenn es einen Fehler gibt
+
+        self.entry = None
+        if entry is not None:
+            tk.Label(w, text="Bemerkung", font=self.FONT_SMALL, fg="#5f6b5f", bg="#f6f7f6",
+                     anchor="w").pack(fill="x", pady=(8, 2), **pad)
+            e = tk.Entry(w, font=self.FONT, relief="flat", highlightthickness=1,
+                         highlightbackground="#cfd5cf", highlightcolor=self.ACCENT)
+            e.insert(0, entry)
+            e.pack(fill="x", ipady=7, pady=(0, 6), **pad)
+            e.bind("<Return>", lambda ev: self.confirm())
+            e.bind("<Key>", lambda ev: self.touch())
+            self.entry = e
+
+        frame = tk.Frame(w, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
+        frame.pack(fill="both", expand=True, pady=(8, 4), **pad)
+        self.win, self.frame, self.callback, self.on_toggle = w, frame, callback, on_toggle
+        self.render(items, preselect)
+
+        hint = "Drehen = auswählen   ·   Drücken = bestätigen   ·   Esc = abbrechen"
+        if on_toggle:
+            hint += "\nAuge anklicken = ausblenden   ·   durchgestrichenes Auge anklicken = wieder einblenden"
+        tk.Label(w, text=hint, font=self.FONT_SMALL, fg="#8a948a", bg="#f6f7f6",
+                 justify="center").pack(pady=(4, 16))
+        w.bind("<Escape>", lambda ev: self.cancel())
+        w.protocol("WM_DELETE_WINDOW", self.cancel)
+        w.resizable(True, True)
+        w.minsize(520, 240)
+        w.update_idletasks()
+        self.geo_key = geo_key
+        if not (geo_key and restore_geometry(w, geo_key)):
+            x = (w.winfo_screenwidth() - w.winfo_reqwidth()) // 2
+            y = (w.winfo_screenheight() - w.winfo_reqheight()) // 3
+            w.geometry(f"+{x}+{max(20, y)}")
+        self.bring_to_front()
+        self.reveal()
+        w.after(50, self.reveal)               # nochmals, sobald das Fenster wirklich sichtbar ist
+        (self.entry or self.tree).focus_set()
+        if self.entry:
+            w.after(200, lambda: self.entry and self.entry.focus_force())
+
+    def render(self, items, preselect=0, keep_pos=None):
+        """(Neu-)Aufbau der Liste: aktive Einträge oben, ausgeblendete grau unter einem Trennstrich."""
+        ttk = self.ttk
+        for child in self.frame.winfo_children():
+            child.destroy()
+        self.items = [it if len(it) == 3 else (it[0], it[1], None) for it in items]
+        self.has_chk = any(chk is not None for _, _, chk in self.items)
+        two_cols = any(isinstance(c, tuple) for c, _, _ in self.items)
+        active = [i for i, it in enumerate(self.items) if it[2] is not False]
+        hidden = [i for i, it in enumerate(self.items) if it[2] is False]
+        order = active + ([None] + hidden if hidden else [])
+
+        cols = ("a", "b") if two_cols else ("b",)
+        rows = min(10, max(2, len(order)))
+        # Mit Augen-Symbol: Baumspalte #0 trägt das Bild (Datenspalten können keine Bilder)
+        tree = ttk.Treeview(self.frame, columns=cols, show="tree" if self.has_chk else "",
+                            selectmode="browse", style="Picker.Treeview", height=rows)
+        if self.has_chk:
+            self.load_eye_icons()
+            tree.column("#0", width=52, minwidth=52, stretch=False, anchor="center")
+        if two_cols:
+            tree.column("a", width=185, minwidth=120, stretch=False, anchor="w")
+        tree.column("b", width=720, minwidth=300, stretch=True, anchor="w")
+        tree.tag_configure("odd", background="#f4f7f4")
+        tree.tag_configure("action", foreground="#5f6b5f")
+        tree.tag_configure("off", foreground="#b3bab3")
+        tree.tag_configure("sep", foreground="#9aa39a", background="#ffffff")
+
+        self.order, self.row_item = [], {}
+        for n, i in enumerate(order):
+            iid = f"r{n}"
+            if i is None:
+                vals = (("",) if two_cols else ()) + ("──────────  ausgeblendet  ──────────",)
+                tree.insert("", "end", iid=iid, values=vals, tags=["sep"])
+                self.order.append(iid)
+                continue
+            c, v, chk = self.items[i]
+            if two_cols:
+                main = ("  " + c[0], c[1]) if isinstance(c, tuple) else ("", "  " + c)
+            else:
+                main = ("  " + c,)
+            icon = {True: self.eye_on, False: self.eye_off}.get(chk) if self.has_chk else None
+            tags = ["odd"] if n % 2 else []
+            if chk is False:
+                tags.append("off")
+            elif not isinstance(v, dict):
+                tags.append("action")
+            if icon is not None:
+                tree.insert("", "end", iid=iid, values=main, tags=tags, image=icon)
+            else:
+                tree.insert("", "end", iid=iid, values=main, tags=tags)
+            self.order.append(iid)
+            self.row_item[iid] = i
+
+        vsb = ttk.Scrollbar(self.frame, orient="vertical", command=tree.yview)
+        hsb = ttk.Scrollbar(self.frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        if len(order) > rows:
+            vsb.grid(row=0, column=1, sticky="ns")
+        longest = max(len(c if isinstance(c, str) else c[1]) for c, _, _ in self.items)
+        if two_cols or longest > 60:
+            hsb.grid(row=1, column=0, sticky="ew")
+        self.frame.rowconfigure(0, weight=1)
+        self.frame.columnconfigure(0, weight=1)
+
+        tree.bind("<Button-1>", self.on_click)
+        tree.bind("<Double-1>", self.on_double)
+        tree.bind("<Return>", lambda ev: self.confirm())
+        tree.bind("<Up>", lambda ev: (self.move(-1), "break")[1])
+        tree.bind("<Down>", lambda ev: (self.move(1), "break")[1])
+        for target in (tree, self.win):       # direkt am Baum (verhindert doppeltes Scrollen
+            attach_scroll(target, lambda n: tree.yview_scroll(n, "units"),   # durch Tk-Standard)
+                          lambda n: tree.xview_scroll(n, "units"), touch_px=22)   # + ganzes Fenster
+        self.tree = tree
+        if keep_pos is not None:
+            self.select_pos(keep_pos)
+        else:
+            self.select(preselect)
+
+    def reveal(self):
+        """Liste ganz oben beginnen lassen und nur so weit scrollen, dass die Auswahl gerade
+        sichtbar wird. (Vor dem Anzeigen kennt die Liste ihre Höhe nicht und würde die Auswahl
+        sonst an den oberen Rand scrollen.)"""
+        if not self.tree:
+            return
+        self.tree.update_idletasks()
+        self.tree.yview_moveto(0)
+        sel = self.tree.selection()
+        if sel:
+            self.tree.see(sel[0])
+
+    # Auge (eingeblendet) / durchgestrichenes Auge (ausgeblendet), 28x18 PNG
+    EYE_ON = "iVBORw0KGgoAAAANSUhEUgAAABwAAAASCAYAAABIB77kAAADDklEQVR4nL1VQWskRRT+XnVVjzPx4MXAnteDiiI6sAfB1GYynWQTh12EwZOQBf0HGg8i5Ry8uDnsXWEFTzIguySzSaYnDbUBDwujiKIe3LMQLx6SHqerp56H6dZxYXdAlryiLlXfq++979WrAuaYMUZoreU8nNZaGmPEPBw9jggAOp2OL9fW19efzVV+0XuvAEAI4aSTDw4ODv54nN88QtJaB9baHACaV5svCy/e8fAtQeL5MAz/9WIgyzJ49r8KiF0v/FeDO4MfAaDdbgfdbtdPUY8gNMaIMrLGeuPFQAWfKaU2QUA2zh4wOCGm7xk8njpThYlfJVAjrIQXwYBzrjdxk+3kIPn54TP/Q1hENImiaIGr/KEK1Mcud2Ni+pyYvuj3+j88Sn4AWN1cfYWJ32Xi95RUFefcJzSmnTiOz8qz/yEsF/Sqfi58Kvy6Wq2+NkpHt0QmPjo8PPx9Jjheaa1cDSjYAIAJT+4e7R7dKfcAYG1t7YIP/afVWvX6aDT6Lvsre9v27W8lB5UpLzWXXqg+Xf0WjGe899fj3fhLYHr7AMBam69srtwIK+H7zNOyEBGycbZz1Dv6YBYHAFEr2hJC3ALhz9Hp6PV7g3u/GGMEAaDmleZLsiIHDBbOubeSXnKstZbWWt9ut6nb7U6iN6MrMpR3XebyWSlVqGSe5RvxXrxfZMFaa2GtzRubjTeUUt8QyOfjvDnYH/wkABAEbjJzkJ6ll5Jeclyv11URqT85OaFCvmtglMWXxQQYfsKTawBQYL21Nq/X6yrpJcfpWXqJmQMI3ARAwhgDno65Tft/jcGCwTDGQHQ6HQ4QbAsSrrZQu7+8sbw0HA5dUROxuLjIABBQcBuEMqi8mABBBBTcBoACK7TWcjgcuuWN5aXaQu2+IOECBNudToeFMYb6vf4wPU0vA5ChCm3UirZmJdVay3gv3s/G2Y4KlZRKSqmkVKGS2Tjbiffifa21nJU0akVboQotAJmeppf7vf7QGEPn3xalzufa+KWd69M2Y+f3eD+cLfDkv6e59qQ/4L8BVa8mgRO1g94AAAAASUVORK5CYII="
+    EYE_OFF = "iVBORw0KGgoAAAANSUhEUgAAABwAAAASCAYAAABIB77kAAAFVklEQVR4nIVVa2xTZRh+vnNO13Zb27Xb2i0TEoMJwkTQH8RgMq0xwQ3mGKNnG7sAwmz8IRJ/gJfoOcdEvMQY0B+mGRHYhbHTTlYHAxKTMyESQ4iCKEjiYgLu0q679L6uPefzByvZxu358yVf3vf9vud9nycv8BhQShlFUbjHxQmCwMyfXPb0nfbt9lzx6BbGPbRQtgAhRAOgAYA8KBfroV8xp87pACCHzUnroBuuqqqakCRJUxSFczqdmfYT7Y5CS+H39hJ7lfqfmgDQI8syy/O8Sh7AiIhDIis5pQwAyGfkNTqia8lomWqO5Z42W8yL4sPhMBjC/JtOpQ+4alze7h+6X8oz5nVaC63LxsfHD+WoOdLVq1cjkiRRAHQRQ0EQmHlGmc7+ztVGnfHL/Pz8TQAQCUeGU2qqfXJi8nfK0BTRiAYCDgQVLMuGwzR8rsff86Ypz+RRVVUNjAca6l+v711K6B7DLOWOjo683KLcA0aD8aNkIpkiIO3gcKTutbprDx0gAN+A75siR9HbM1Mzw7FIbFsOcm5Pp6cZd5M7lK1978HsRXtH+1NFRUW9xY7i54OB4FFK6Id1lXVj2VYTQqjcL2/KN+dvj0ajf9XX1B/slDtX5pnyjtnt9hcCgYB/dnp2j86s03Msd5uA3AiFQrVtrW3/3JuhQAVGIpLW3tO+ymFzXAJBwWxydhdfwx8DgKxCnU5nRvbLn5UtK3svGAj+kkwleYYya/RGfY/JZLJOTU19wlfzAgCcP38+L5wKN+v1+u8ISDgwFdjQ1th2U6ACQyilxNvvfSbXnPsTKJhoNLq1sbbxoqIo3NDQkFZeXk54nlflfvn10idK/cGJoFRXWSf29vfutVgth1OzqWQykaxvqG0YoJQyoihCkiQNALp8XRUFBQV9INASkcSrri2uPxlRFAlYHNJUjR0dHV3fWNt40ePx6JxOZyabOD/tl4PBYHNdZZ3oPe3tLltWdjiZSP4xOTW5sqG2YUBRFI4QomVzPB6Prnlb84XR0dH1mqqxYHFIFEXCiKJ41w6gjMFguE8MPM+riqJwfA3/bjgcvnDq7KlrpaWl28fGxk7UVtautVgsFbJf/trpdGZkWWaX5hsMBlBQBgBEUQQDgILBfpZl0zab7XKXr6vC7XanszahlDJOpzNz8tTJ6kJb4S1jrvHZkTsj77g2u5r6zvaJdru9CxRDC62lKArndrvTXb6uCpvNdpll2TQY7AdAiSAIjCRJ2vGe46usNuslCmpJpVJvWfSWro0bN8YBQB6QJZvN9nE0Gp1OJVONGtGuG/VG2e6wvzhyZ+RzvoZ/f6G4AED2yzsNRsNRUMxMT01v2NG446YgCMyDbHGKgq7OqJnl6Ug6ZbAajjgcjppgMPhrPBrf2cK33Or1935gMpnKY5HYCX4LfyZrGQDoO9tXSij51O6w75oITPwWCoXqF9liqfE93Z4iq86qzWFueb4531dgK1gRCoS+3Va9be+jjN93rm8tMthDQdtyc3P1iURCTEwlvmptbY3fZ/ylkH+U6/V6fTfLsmw0HnXHabzHmmM9qKqqBRQXQJGhDGWIRvQatOcYwrxitphXAEAsFjuTTCf3t2xpuZGd6UK1Zx8kgiCQdevWmefYOaGkpGTf9OT0nXgy3tK0telnr9/r0ul1X2hUe9JisSz6XCQcQUbN/M0x3ECapjv5Tfx1AJCpzLrg0rKtzoKbbyfD87za6++tLCsr2xccDw5OhiffaNveFphfOV4A3sHBweLYTGzRekojPcxv5icWqhQAeHK3hY+E54pH5zvt271wiS4s8igoisJRSh8b9z8vBrI0jsvnpwAAAABJRU5ErkJggg=="
+
+    EYE_SEL = "iVBORw0KGgoAAAANSUhEUgAAABwAAAASCAYAAABIB77kAAABbUlEQVR4nMWVv04CQRDGvz0gFtQWlEQaTAgx1FDYEQtegaewNbGEkorGt7DENzB2UvEABBNaDMGfzSwOJ3Ik4rnJZu9mvvnmz+7sShkDSIDiEbgikGThwiFHkhRC+HCyc0kXkkomWkuahRAWh+yyIg0+I6ABDIApP4+pYRrOrgB8S2hHACQxMuBS0kDSjalnkp4kvUh6N9mZpCtJ15a5JD1Kug0hvKY505kVbC0D9xb5ChgBzSMq0zTsymzvgLLn3uesBjybwQNQcZhgaw8Y2+x5nX1XzBbjqu04jZsM1IGlAfuOoBj3FBju2b9hGmf/fdMvgfrWlx2SBjAHFkDbESQu+64RrFMToBuzwLUR0DbOufkIsc8mwBtQNWDJZ2jrGNg4J9H5Bhh7rOcAqsY9ARLfqJlN+4vxxW0lbbmSdmK0Jyhpx5W0tS2pKfM5NDEyW/++LRwwl8b/v6vNl468Lu90tlIOz9M+x5zwAf4ENlUclLyXIucAAAAASUVORK5CYII="   # weiß, für die markierte (grüne) Zeile
+
+    def load_eye_icons(self):
+        if not hasattr(self, "eye_on"):
+            self.eye_on = self.tk.PhotoImage(data=self.EYE_ON, master=self.root)
+            self.eye_off = self.tk.PhotoImage(data=self.EYE_OFF, master=self.root)
+            self.eye_sel = self.tk.PhotoImage(data=self.EYE_SEL, master=self.root)
+
+    def selectable(self, iid):
+        return iid in self.row_item and self.items[self.row_item[iid]][2] is not False
+
+    def on_click(self, ev):
+        iid = self.tree.identify_row(ev.y)
+        if iid not in self.row_item:
+            return "break"
+        i = self.row_item[iid]
+        _, value, chk = self.items[i]
+        if (self.has_chk and self.on_toggle and chk is not None
+                and self.tree.identify_column(ev.x) == "#0"):
+            pos = self.order.index(self.tree.selection()[0]) if self.tree.selection() else 0
+            top = self.tree.yview()[0]                 # Scrollposition merken
+            cur_value = self.items[self.current()][1]
+            new_items = self.on_toggle(value, not chk)
+            norm = [it if len(it) == 3 else (*it, None) for it in new_items]
+            # eingeblendet -> genau diesen Eintrag markieren; ausgeblendet -> Auswahl behalten
+            target = value if not chk else cur_value
+            keep = next((n for n, it in enumerate(norm) if it[1] is target and it[2] is not False), None)
+            self.render(new_items, keep if keep is not None else 0,
+                        keep_pos=None if keep is not None else pos)
+            self.tree.update_idletasks()
+            self.tree.yview_moveto(top)                # Liste nicht an den Anfang springen lassen
+            if self.tree.selection():
+                self.tree.see(self.tree.selection()[0])
+            return "break"
+        if chk is False:
+            return "break"
+        self.select(i)
+        return "break"
+
+    def on_double(self, ev):
+        iid = self.tree.identify_row(ev.y)
+        if (self.selectable(iid) and self.tree.identify_column(ev.x) != "#0"
+                or self.selectable(iid) and not self.has_chk):
+            self.select(self.row_item[iid])
+            self.confirm()
+        return "break"
+
+    def bring_to_front(self):
+        bring_to_front(self.win)
+
+    def touch(self):
+        self.last_activity = time.monotonic()
+
+    def current(self):
+        sel = self.tree.selection()
+        return self.row_item.get(sel[0], 0) if sel else 0
+
+    def _select_iid(self, iid):
+        if self.has_chk:                        # Auge in der markierten Zeile weiß, sonst grau
+            for old in self.tree.selection():
+                if self.items[self.row_item.get(old, 0)][2] is True:
+                    self.tree.item(old, image=self.eye_on)
+            if iid in self.row_item and self.items[self.row_item[iid]][2] is True:
+                self.tree.item(iid, image=self.eye_sel)
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
+        self.touch()
+
+    def select(self, idx):
+        """idx = Index in items; fällt auf den ersten auswählbaren Eintrag zurück."""
+        iid = next((k for k, v in self.row_item.items() if v == idx), None)
+        if not self.selectable(iid):
+            iid = next((k for k in self.order if self.selectable(k)), None)
+        if iid:
+            self._select_iid(iid)
+
+    def select_pos(self, pos):
+        """Nächstgelegenen auswählbaren Eintrag zur Anzeigeposition pos wählen."""
+        cands = [n for n, k in enumerate(self.order) if self.selectable(k)]
+        if cands:
+            self._select_iid(self.order[min(cands, key=lambda n: abs(n - pos))])
+
+    def move(self, delta):
+        if not self.is_open():
+            return
+        sel = self.tree.selection()
+        pos = self.order.index(sel[0]) if sel else 0
+        step = 1 if delta > 0 else -1
+        for _ in range(abs(delta)):
+            nxt = pos + step
+            while 0 <= nxt < len(self.order) and not self.selectable(self.order[nxt]):
+                nxt += step
+            if not (0 <= nxt < len(self.order)):
+                break
+            pos = nxt
+        self._select_iid(self.order[pos])
+
+    def values(self):
+        vals = {k: e.get().strip() for k, e in self.fields.items()}
+        vals.update(getattr(self, "choices", {}))
+        return vals
+
+    def set_choice(self, key, value):
+        self.choices[key] = value
+        self._style_choice(key)
+        self._fields_changed()
+
+    def _style_choice(self, key):
+        for val, btn in self.choice_btns[key].items():
+            on = val == self.choices[key]
+            btn.configure(bg=self.ACCENT if on else "#e4e8e4", fg="#ffffff" if on else "#3b443b")
+
+    def _fields_changed(self):
+        self.touch()
+        err = self.validate(self.values()) if self.validate else None
+        self.show_field_error(err)
+        if self.error_job is not None:
+            self.root.after_cancel(self.error_job)
+            self.error_job = None
+        if err:
+            # kurz warten, damit die Liste beim Tippen (z. B. "08:") nicht ständig umspringt
+            if self.error_items and not self.error_mode:
+                self.error_job = self.root.after(500, self._enter_error_mode)
+            return
+        if self.error_mode:                      # Eingabe wieder gültig -> normale Optionen
+            self.error_mode = False
+            self.render(self.normal_items, 0)
+        if self.on_fields:
+            self.on_fields(self.values())
+
+    def _enter_error_mode(self):
+        self.error_job = None
+        if self.is_open() and not self.error_mode:
+            self.error_mode = True
+            self.render(self.error_items, 0)
+
+    def show_field_error(self, err):
+        self.field_error.configure(text=f"⚠  {err}" if err else "")
+        if err:
+            self.field_error.grid()
+        else:
+            self.field_error.grid_remove()
+
+    def set_title(self, text):
+        if self.is_open():
+            self.title_lbl.configure(text=text)
+
+    def set_item_text(self, idx, text):
+        """Text eines Listeneintrags ändern, ohne Auswahl/Scrollposition anzutasten."""
+        if not self.is_open() or self.error_mode:
+            return
+        c, v, chk = self.items[idx]
+        self.items[idx] = (text, v, chk)
+        iid = next(k for k, i in self.row_item.items() if i == idx)
+        vals = list(self.tree.item(iid, "values"))
+        vals[-1] = "  " + text
+        self.tree.item(iid, values=vals)
+
+    def _finish(self, value):
+        if self.error_job is not None:
+            self.root.after_cancel(self.error_job)
+            self.error_job = None
+        # Felder prüfen – außer bei Abbrechen/Esc/Zeitüberschreitung und Fehler-Optionen
+        skip = value is None or value is TIMEOUT or any(value == v for _, v, *_ in (self.error_items or []))
+        if self.fields and self.validate and not skip:
+            err = self.validate(self.values())
+            if err:
+                self.show_field_error(err)
+                return
+        self.field_values = self.values() if self.fields else {}
+        cb = self.callback
+        self.entry_text = self.entry.get().strip() if self.entry else ""
+        self.close()
+        self.root.update()                     # Fenster wirklich verschwinden lassen ...
+        self.root.after(30, lambda: cb(value))  # ... bevor das nächste aufgeht
+
+    def confirm(self):
+        if self.is_open():
+            self._finish(self.items[self.current()][1])
+
+    def cancel(self):
+        if self.is_open():
+            self._finish(None)
+
+    def timeout(self):
+        if self.is_open():
+            self._finish(TIMEOUT)
+
+    def close(self):
+        if self.win is not None:
+            if getattr(self, "geo_key", None):
+                save_geometry(self.win, self.geo_key)
+            self.win.destroy()
+        self.win = self.tree = self.entry = self.on_toggle = None
+
+    def idle_for(self):
+        return time.monotonic() - self.last_activity
+
+
+def info_box(parent, info):
+    """Weißer Kasten mit Zeilen (Bezeichnung, Text) – gleicher Stil in allen Popups."""
+    import tkinter as tk
+    box = tk.Frame(parent, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
+    for r, (k, v) in enumerate(info):
+        tk.Label(box, text=k, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff",
+                 anchor="nw").grid(row=r, column=0, sticky="nw", padx=(14, 18), pady=6)
+        tk.Label(box, text=v, font=Picker.FONT, bg="#ffffff", anchor="w", justify="left",
+                 wraplength=640).grid(row=r, column=1, sticky="w", padx=(0, 14), pady=4)
+    return box
+
+
+def fmt_duration(td):
+    secs = max(0, int(td.total_seconds()))
+    h, m, sec = secs // 3600, secs % 3600 // 60, secs % 60
+    return f"{h} Std. {m} Min." if h else f"{m} Min. {sec} Sek."
+
+
+class TouchInfo:
+    """Reines Info-Popup bei Annäherung/Berührung während einer laufenden Erfassung.
+    Keine Auswahl, nimmt keinen Tastaturfokus; Dauer läuft sekündlich mit."""
+
+    BG = "#f6f7f6"
+
+    def __init__(self, root, app):
+        self.root, self.app = root, app
+        self.win = self.title = None
+        self.job = self.close_job = None
+
+    def is_open(self):
+        return self.win is not None
+
+    def open(self, auto_close_s=None):
+        """auto_close_s: Popup nach so vielen Sekunden von selbst schließen (None = nie)."""
+        import tkinter as tk
+        st = load_json(STATE_FILE, {})
+        if not st.get("start"):
+            return
+        if self.is_open():
+            self.close()
+        start, sel = datetime.fromisoformat(st["start"]), st.get("sel", {})
+        w = tk.Toplevel(self.root, bg=self.BG)
+        w.title("timeBuzzer")
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        self.title = tk.Label(w, font=Picker.FONT_TITLE, bg=self.BG, anchor="w")
+        self.title.pack(fill="x", padx=22, pady=(18, 2))
+        info_box(w, self.app.running_info(sel, start, st.get("note", ""), st.get("location"))).pack(
+            fill="x", padx=22, pady=(8, 6))
+        tk.Label(w, text="Drücken = beenden / fortsetzen   ·   Doppelklick = Übersicht",
+                 font=Picker.FONT_SMALL, fg="#8a948a", bg=self.BG).pack(pady=(6, 16))
+        self.win = w
+        self.start = start
+        self.tick()
+        w.update_idletasks()
+        x = (w.winfo_screenwidth() - w.winfo_reqwidth()) // 2
+        y = (w.winfo_screenheight() - w.winfo_reqheight()) // 3
+        w.geometry(f"+{x}+{max(20, y)}")
+        w.lift()                                  # nach vorn, aber ohne Fokus zu stehlen
+        if auto_close_s:
+            self.close_job = self.root.after(int(auto_close_s * 1000), self.close)
+
+    def tick(self):
+        if not self.win:
+            return
+        self.title.configure(text=f"Erfassung läuft – {fmt_duration(datetime.now() - self.start)}")
+        self.job = self.root.after(1000, self.tick)
+
+    def close(self):
+        for job in (self.job, self.close_job):
+            if job is not None:
+                self.root.after_cancel(job)
+        self.job = self.close_job = None
+        if self.win is not None:
+            self.win.destroy()
+        self.win = None
+
+
+def time_block(parent, s, e, warn_no_note=False):
+    """Gebuchte Zeit groß und deutlich in einem eigenen Block (für „Buchung prüfen“),
+    darüber ggf. ein gelber Hinweis, dass keine Bemerkung erfasst wurde."""
+    import tkinter as tk
+    wrap = tk.Frame(parent, bg=parent.cget("bg"))
+    if warn_no_note:
+        yb, yfg = "#fff8e1", "#8a5a00"
+        warn = tk.Frame(wrap, bg=yb, highlightthickness=2, highlightbackground="#ffca28")
+        warn.pack(fill="x", pady=(0, 8))
+        tk.Label(warn, text="⚠  Keine Bemerkung erfasst", font=(Picker.FONT[0], 14, "bold"),
+                 fg=yfg, bg=yb, anchor="w").pack(fill="x", padx=14, pady=(8, 0))
+        tk.Label(warn, text="Zum Nachtragen „Zurück zur laufenden Erfassung“ wählen und beim "
+                            "nächsten Beenden eine Bemerkung eintragen.",
+                 font=Picker.FONT_SMALL, fg=yfg, bg=yb, anchor="w", justify="left",
+                 wraplength=700).pack(fill="x", padx=14, pady=(2, 8))
+    # Hellgrün mit dunkler Schrift, damit er sich vom grünen Auswahlbalken darunter abhebt
+    bg, fg = "#e8f5e9", "#1b5e20"
+    box = tk.Frame(wrap, bg=bg, highlightthickness=2, highlightbackground="#a5d6a7")
+    box.pack(fill="x")
+    inner = tk.Frame(box, bg=bg)
+    inner.pack(pady=14)
+    tk.Label(inner, text=f"{s:%H:%M} – {e:%H:%M}", font=(Picker.FONT[0], 26, "bold"),
+             fg=fg, bg=bg).pack(side="left", padx=(0, 26))
+    tk.Label(inner, text=fmt_hours(e - s), font=(Picker.FONT[0], 26), fg=fg, bg=bg).pack(side="left")
+    return wrap
+
+
+def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=None):
+    """Zeitstrahl eines Tages: jede Buchung als Block in Projektfarbe (mit Projektnummer),
+    eine laufende Erfassung hellgrün bis jetzt. Passt sich der Fensterbreite an."""
+    import tkinter as tk
+    blocks = []
+    for bk in bookings:
+        day0 = datetime.combine(bk["date"], datetime.min.time())
+        f = day0 + timedelta(hours=int(bk["from"][:2]), minutes=int(bk["from"][3:5]))
+        t = day0 + timedelta(hours=int(bk["to"][:2]), minutes=int(bk["to"][3:5]))
+        blocks.append((f, t, color_for(bk["pid"]), split_name(bk["project"])[0] or bk["project"][:12]))
+    today0 = datetime.combine(day or datetime.now().date(), datetime.min.time())
+    times = [x for f, t, *_ in blocks for x in (f, t)]
+    if running:
+        times += [max(running, today0), datetime.now()]
+    lo = min(times + [today0 + timedelta(hours=8)])
+    hi = max(times + [today0 + timedelta(hours=17)])
+    lo = lo.replace(minute=0, second=0, microsecond=0)
+    hi = hi.replace(minute=0, second=0, microsecond=0) + (timedelta(hours=1) if hi.minute or hi.second else timedelta())
+    cv = tk.Canvas(parent, height=78, bg=bg, highlightthickness=0)
+
+    def draw(ev=None):
+        cv.delete("all")
+        W = max(300, cv.winfo_width())
+        x0, x1 = 2, W - 2
+        span = max(1.0, (hi - lo).total_seconds())
+        X = lambda dt: x0 + (x1 - x0) * (dt - lo).total_seconds() / span
+        top, bh, axis = 6, 38, 52
+        cv.create_rectangle(x0, top, x1, top + bh, fill="#e9ece9", outline="")
+        for f, t, color, code in blocks:
+            a, b = X(f), X(t)
+            cv.create_rectangle(a, top, b, top + bh, fill=color, outline="#ffffff", width=1)
+            if b - a > 8 * len(code) + 10:
+                cv.create_text((a + b) / 2, top + bh / 2, text=code, fill="#ffffff",
+                               font=(Picker.FONT[0], 11, "bold"))
+        if running:
+            a, b = X(max(running, lo)), X(datetime.now())
+            cv.create_rectangle(a, top, max(b, a + 3), top + bh, fill="#c8e6c9",
+                                outline=Picker.ACCENT, dash=(4, 3))
+            if b - a > 60:
+                cv.create_text((a + b) / 2, top + bh / 2, text="läuft", fill=Picker.ACCENT,
+                               font=(Picker.FONT[0], 11, "bold"))
+        cv.create_line(x0, axis, x1, axis, fill="#cfd5cf")
+        hours = int((hi - lo).total_seconds() // 3600)
+        step = 1 if hours <= 12 else 2
+        t = lo
+        while t <= hi:
+            x = X(t)
+            cv.create_line(x, axis, x, axis + 6, fill="#8a948a")
+            anchor = "w" if t == lo else "e" if t == hi else "center"
+            cv.create_text(x, axis + 16, text=f"{t:%H}:00", anchor=anchor, fill="#5f6b5f",
+                           font=Picker.FONT_SMALL)
+            t += timedelta(hours=step)
+        now = datetime.now()
+        if lo <= now <= hi:                              # Markierung „jetzt“
+            cv.create_line(X(now), top - 4, X(now), top + bh + 4, fill="#c62828", width=2)
+    cv.bind("<Configure>", draw)
+    return cv
+
+
+def split_name(name):
+    """'DE100283 (DE_FACTUR - ...)'  ->  ('DE100283', 'DE_FACTUR - ...')"""
+    if " (" in name and name.endswith(")"):
+        code, rest = name.split(" (", 1)
+        return code, rest[:-1]
+    return "", name
+
+
+def fmt_hours(td):
+    return f"{td.total_seconds() / 3600:.2f}".replace(".", ",") + " h"
+
+
+WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
+          "September", "Oktober", "November", "Dezember"]
+PALETTE = ["#2e7d32", "#1565c0", "#ef6c00", "#6a1b9a", "#c62828", "#00838f", "#9e9d24",
+           "#ad1457", "#4e342e", "#283593", "#558b2f", "#00695c", "#f9a825", "#5d4037",
+           "#3949ab", "#d84315", "#7b1fa2", "#0277bd", "#827717", "#37474f"]
+
+
+def fmt_h(hours):
+    return f"{hours:.2f}".replace(".", ",") + " h"
+
+
+def load_bookings():
+    """Alle Zeilen aus buchungen.csv als Dicts mit date (date), hours (float) usw.
+    Gibt (buchungen, anzahl_unlesbarer_zeilen) zurück."""
+    out, bad = [], 0
+    for r in read_csv():
+        try:
+            d = parse_date(r["date"])
+            f = datetime.combine(d, parse_time(r["from"]))
+            t = datetime.combine(d, parse_time(r["to"]))
+            end_of_day = t.time() >= datetime.strptime("23:59", "%H:%M").time()
+            if end_of_day:
+                t = datetime.combine(d, datetime.min.time()) + timedelta(days=1)
+            hours = max(0.0, (t - f).total_seconds() / 3600)
+        except (KeyError, ValueError, AttributeError):
+            bad += 1
+            continue
+        out.append({"date": d, "from": f"{f:%H:%M}", "to": "24:00" if end_of_day else f"{t:%H:%M}",
+                    "hours": hours, "project": r.get("project", ""),
+                    "pid": str(r.get("project_id") or r.get("project", "")),
+                    "task": r.get("task", ""), "note": r.get("note", "")})
+    return out, bad
+
+
+def virtual_screen(w):
+    """Gesamtfläche aller Bildschirme (x0, y0, x1, y1). Windows: über die Systemmetriken,
+    sonst Hauptbildschirm."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            gm = ctypes.windll.user32.GetSystemMetrics
+            x0, y0, cx, cy = gm(76), gm(77), gm(78), gm(79)
+            if cx > 0 and cy > 0:
+                return x0, y0, x0 + cx, y0 + cy
+        except Exception:
+            pass
+    return 0, 0, w.winfo_screenwidth(), w.winfo_screenheight()
+
+
+def _parse_geo(geo):
+    m = re.fullmatch(r"(\d+)x(\d+)\+?(-?\d+)\+?(-?\d+)", geo or "")
+    return tuple(int(v) for v in m.groups()) if m else None
+
+
+def is_maximized(w):
+    try:
+        if w.state() == "zoomed":
+            return True
+    except Exception:
+        pass
+    for attr in ("-zoomed", "-fullscreen"):
+        try:
+            if int(w.attributes(attr)):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def set_maximized(w, on):
+    try:
+        w.state("zoomed" if on else "normal")          # Windows, macOS
+    except Exception:
+        try:
+            w.attributes("-zoomed", bool(on))          # Linux/X11
+        except Exception:
+            pass
+
+
+def restore_geometry(w, key, default=None):
+    """Gespeicherte Größe/Position (last.json: <key>_geometry/_maximized) anwenden.
+    Liegt sie nicht mehr sichtbar auf einem Bildschirm, wird mit dieser Größe zentriert.
+    Ohne gespeicherten Wert: default=(breite, höhe) zentriert, sonst nichts tun -> False."""
+    last = load_json(LAST_FILE, {})
+    g = _parse_geo(last.get(f"{key}_geometry"))
+    if g is None and default is None:
+        return False
+    sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+    vx0, vy0, vx1, vy1 = virtual_screen(w)
+    width, height, x, y = g if g else (*default, None, None)
+    width, height = min(width, vx1 - vx0 - 20), min(height, vy1 - vy0 - 60)
+    visible = (x is not None and x < vx1 - 100 and x + width > vx0 + 100
+               and vy0 - 10 <= y < vy1 - 100)
+    if not visible:
+        width, height = min(width, sw - 40), min(height, sh - 80)
+        x, y = max(10, (sw - width) // 2), max(20, (sh - height) // 5)
+    w.geometry(f"{width}x{height}+{x}+{y}")
+    if last.get(f"{key}_maximized"):
+        set_maximized(w, True)
+    return True
+
+
+def save_geometry(w, key):
+    """Größe/Position merken; im maximierten Zustand nur das Flag (Windows meldet dann -8/-8)."""
+    try:
+        last = load_json(LAST_FILE, {})
+        maximized = is_maximized(w)
+        last[f"{key}_maximized"] = maximized
+        if not maximized:
+            last[f"{key}_geometry"] = w.geometry()
+        save_json(LAST_FILE, last)
+    except Exception:
+        pass
+
+
+def bring_to_front(win):
+    win.lift()
+    win.focus_force()
+    if sys.platform == "darwin":   # Python-Prozess nach vorn holen, damit Tippen ankommt
+        subprocess.Popen(["osascript", "-e", 'tell application "System Events" to set frontmost '
+                          f'of (first process whose unix id is {os.getpid()}) to true'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wheel_units(ev):
+    """Mausrad-Ereignis in Scroll-Schritte umrechnen (positiv = nach unten)."""
+    if getattr(ev, "num", None) == 4:
+        return -1
+    if getattr(ev, "num", None) == 5:
+        return 1
+    d = int(ev.delta)
+    if abs(d) >= 120:                    # Windows / Tk 9: 120 pro Raste
+        return -int(d / 120)
+    return -d if d else 0                # macOS (Tk 8.6): kleine Werte pro Raste
+
+
+def attach_scroll(widget, yscroll, xscroll=None, wheel_factor=1, touch_px=12):
+    """Mausrad (auch Shift = waagerecht) und Trackpad (Tk 9: <TouchpadScroll>) an widget binden.
+    yscroll/xscroll: Funktionen, die eine Anzahl Schritte scrollen. Bindung auf einem Toplevel
+    gilt für alle Elemente darin."""
+    import tkinter as tk
+    acc = {"x": 0.0, "y": 0.0}
+
+    def wheel(ev):
+        n = wheel_units(ev) * wheel_factor
+        if bool(getattr(ev, "state", 0) & 0x1) and xscroll:
+            xscroll(n)
+        else:
+            yscroll(n)
+        return "break"
+
+    def touchpad(ev):                    # Pixel-Deltas: hohe 16 Bit = x, niedrige 16 Bit = y
+        d = int(ev.delta)
+        dy = d & 0xFFFF
+        dy = dy - 0x10000 if dy & 0x8000 else dy
+        dx = (d - dy) >> 16
+        acc["y"] -= dy
+        acc["x"] -= dx
+        for key, fn in (("y", yscroll), ("x", xscroll)):
+            steps = int(acc[key] / touch_px)
+            if steps and fn:
+                fn(steps)
+                acc[key] -= steps * touch_px
+        return "break"
+
+    widget.bind("<MouseWheel>", wheel)
+    widget.bind("<Shift-MouseWheel>", wheel)
+    widget.bind("<Button-4>", wheel)
+    widget.bind("<Button-5>", wheel)
+    try:
+        widget.bind("<TouchpadScroll>", touchpad)
+    except tk.TclError:                  # Tk < 9 kennt dieses Ereignis nicht
+        pass
+
+
+class ScrollFrame:
+    """Rahmen mit senkrechter Scrollleiste: Inhalt kommt in .inner (grid/pack wie gewohnt).
+    Die Scrollleiste erscheint nur, wenn der Inhalt höher als der sichtbare Bereich ist."""
+
+    def __init__(self, parent, bg="#ffffff", border="#dfe3df"):
+        import tkinter as tk
+        from tkinter import ttk
+        self.outer = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=border)
+        self.canvas = tk.Canvas(self.outer, bg=bg, highlightthickness=0, borderwidth=0,
+                                yscrollincrement=20, xscrollincrement=20)
+        self.vsb = ttk.Scrollbar(self.outer, orient="vertical", command=self.canvas.yview)
+        self.hsb = ttk.Scrollbar(self.outer, orient="horizontal", command=self.canvas.xview)
+        self.inner = tk.Frame(self.canvas, bg=bg)
+        self.item = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.vsb.set, xscrollcommand=self.hsb.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.outer.rowconfigure(0, weight=1)
+        self.outer.columnconfigure(0, weight=1)
+        self.inner.bind("<Configure>", lambda e: self._update())
+        self.canvas.bind("<Configure>", self._on_canvas)
+
+    def _on_canvas(self, ev):
+        self._update()
+
+    def _update(self):
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        rw, rh = self.inner.winfo_reqwidth(), self.inner.winfo_reqheight()
+        # Inhalt füllt die Breite; ist er breiter als das Fenster, wird waagerecht gescrollt
+        self.canvas.itemconfigure(self.item, width=max(cw, rw))
+        self.canvas.configure(scrollregion=(0, 0, max(cw, rw), rh))
+        had_vsb = self.vsb.winfo_ismapped()
+        if rh > ch > 1:
+            self.vsb.grid(row=0, column=1, sticky="ns")
+        else:
+            self.vsb.grid_remove()
+            self.canvas.yview_moveto(0)
+        if had_vsb != (rh > ch > 1):
+            # Scrollleiste kommt/geht -> Breite ändert sich; Tk passt den Inhalt sonst nicht
+            # zuverlässig an (Inhalt ragte dann unter die Scrollleiste)
+            self.canvas.after(30, self._refit)
+        if rw > cw > 1:
+            self.hsb.grid(row=1, column=0, sticky="ew")
+        else:
+            self.hsb.grid_remove()
+            self.canvas.xview_moveto(0)
+
+    def _refit(self):
+        cw, rw = self.canvas.winfo_width(), self.inner.winfo_reqwidth()
+        w = max(cw, rw)
+        self.canvas.itemconfigure(self.item, width=w - 1)
+        self.canvas.update_idletasks()
+        self.canvas.itemconfigure(self.item, width=w)
+        self.canvas.configure(scrollregion=(0, 0, w, self.inner.winfo_reqheight()))
+
+    def yscroll(self, n):
+        if self.vsb.winfo_ismapped():
+            self.canvas.yview_scroll(n, "units")
+
+    def xscroll(self, n):
+        if self.hsb.winfo_ismapped():
+            self.canvas.xview_scroll(n, "units")
+
+
+class Overview:
+    """Übersicht Monat / Heute: Stunden pro Projekt + Kreisgrafik.
+    Drehrad schaltet die Ansicht um, Knopf schließt."""
+
+    VIEWS = ("day", "month")
+    BG = "#f6f7f6"
+
+    def __init__(self, root, app):
+        self.root, self.app = root, app
+        self.win = self.body = None
+        self.view, self.last_activity = "day", 0.0
+
+    def is_open(self):
+        return self.win is not None
+
+    def touch(self):
+        self.last_activity = time.monotonic()
+
+    def idle_for(self):
+        return time.monotonic() - self.last_activity
+
+    def color_for(self, pid):
+        ids = [str(p["id"]) for p in self.app.projects]
+        idx = ids.index(pid) if pid in ids else (abs(hash(pid)) % len(PALETTE))
+        return PALETTE[idx % len(PALETTE)]
+
+    def open(self, view="day"):
+        import tkinter as tk
+        self.close()
+        w = tk.Toplevel(self.root, bg=self.BG)
+        w.title("timeBuzzer – Übersicht")
+        w.attributes("-topmost", True)
+        w.bind("<Escape>", lambda ev: self.close())
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        self.win = w
+        # Unterleiste zuerst unten verankern, damit sie beim Verkleinern sichtbar bleibt
+        today = datetime.now().date()
+        self.day, self.month = today, today.replace(day=1)      # beim Öffnen immer heute
+        tk.Label(w, text="Drehen = Tag / Monat   ·   ◀ ▶ = blättern   ·   Drücken = schließen",
+                 font=Picker.FONT_SMALL, fg="#8a948a", bg=self.BG).pack(side="bottom", pady=(2, 14))
+        bar = tk.Frame(w, bg=self.BG)
+        bar.pack(side="bottom", pady=(6, 4))
+        self.pills = {}
+
+        def arrow(text, delta):
+            lab = tk.Label(bar, text=text, font=(Picker.FONT[0], 13), padx=14, pady=8,
+                           bg="#e4e8e4", fg="#3b443b", cursor="hand2")
+            lab.pack(side="left", padx=(4, 10) if delta < 0 else (10, 4))
+            lab.bind("<Button-1>", lambda ev: self.shift(delta))
+            return lab
+        self.arrows = {-1: arrow("◀", -1)}
+        for v in ("day", "month"):
+            lab = tk.Label(bar, font=Picker.FONT, padx=14, pady=6, width=12, cursor="hand2")
+            lab.pack(side="left", padx=4)
+            lab.bind("<Button-1>", lambda ev, v=v: self.set_view(v))
+            self.pills[v] = lab
+        self.arrows[+1] = arrow("▶", +1)
+        w.bind("<Left>", lambda ev: self.shift(-1))
+        w.bind("<Right>", lambda ev: self.shift(+1))
+        self.body = tk.Frame(w, bg=self.BG)
+        self.body.pack(side="top", fill="both", expand=True, padx=22, pady=(16, 4))
+
+        w.resizable(True, True)
+        w.minsize(760, 460)
+        restore_geometry(w, "overview", default=(1300, 820))
+        self.set_view(view)
+        bring_to_front(w)
+
+    def data_range(self, allb=None):
+        """Blätterbereich: erster bis letzter Tag mit Buchungen (heute immer eingeschlossen)."""
+        today = datetime.now().date()
+        dates = [b["date"] for b in (allb if allb is not None else load_bookings()[0])]
+        return min(dates + [today]), max(dates + [today]), sorted(set(dates))
+
+    def target(self, delta):
+        """Ziel beim Blättern um delta – oder None, wenn außerhalb der erfassten Daten."""
+        lo, hi, _ = self.data_range()
+        if self.view == "day":
+            new = self.day + timedelta(days=delta)
+            return new if lo <= new <= hi else None
+        m = self.month.year * 12 + self.month.month - 1 + delta
+        new = self.month.replace(year=m // 12, month=m % 12 + 1)
+        return new if lo.replace(day=1) <= new <= hi.replace(day=1) else None
+
+    def shift(self, delta):
+        """Mit ◀ / ▶ einen Tag bzw. Monat blättern – nur innerhalb der erfassten Daten."""
+        new = self.target(delta)
+        if new is None:
+            return
+        if self.view == "day":
+            self.day, self.month = new, new.replace(day=1)   # Monat folgt dem Tag
+        else:
+            self.month = new
+        self.set_view(self.view)
+
+    def move(self, delta):
+        i = self.VIEWS.index(self.view) + (1 if delta > 0 else -1)
+        if 0 <= i < len(self.VIEWS):
+            self.set_view(self.VIEWS[i])
+        self.touch()
+
+    def close(self):
+        if self.win is not None:
+            save_geometry(self.win, "overview")
+            self.win.destroy()
+        self.win = self.body = None
+
+    # ---------- Darstellung
+    def set_view(self, view):
+        import tkinter as tk
+        self.view = view
+        self.touch()
+        today = datetime.now().date()
+        allb, bad = load_bookings()
+        lo, hi, dates = self.data_range(allb)
+        if view == "day":
+            if (self.day.year, self.day.month) != (self.month.year, self.month.month):
+                # von einem anderen Monat kommend: letzter Tag dieses Monats mit Buchungen
+                in_month = [x for x in dates if (x.year, x.month) == (self.month.year, self.month.month)]
+                if in_month:
+                    self.day = in_month[-1]
+                elif self.month == today.replace(day=1):
+                    self.day = today
+                else:
+                    nxt = (self.month + timedelta(days=32)).replace(day=1)
+                    self.day = min(max(nxt - timedelta(days=1), lo), hi)
+            self.month = self.day.replace(day=1)            # Monatsknopf folgt dem Tag
+        labels = {"day": "Heute" if self.day == today else f"{self.day:%d.%m.}",
+                  "month": "Dieser Monat" if self.month == today.replace(day=1)
+                  else f"{self.month:%m/%Y}"}
+        for v, lab in self.pills.items():
+            on = v == view
+            lab.configure(text=labels[v], bg=Picker.ACCENT if on else "#e4e8e4",
+                          fg="#ffffff" if on else "#3b443b")
+        for child in self.body.winfo_children():
+            child.destroy()
+
+        for delta, lab in self.arrows.items():          # Pfeile an den Grenzen ausgrauen
+            ok = self.target(delta) is not None
+            lab.configure(fg="#3b443b" if ok else "#c4cac4", cursor="hand2" if ok else "arrow")
+        d, m = self.day, self.month
+        if view == "month":
+            rows = [b for b in allb if (b["date"].year, b["date"].month) == (m.year, m.month)]
+            title = f"Übersicht {MONTHS[m.month - 1]} {m.year}"
+            is_current = m == today.replace(day=1)
+        else:
+            rows = sorted((b for b in allb if b["date"] == d), key=lambda b: b["from"])
+            title = f"{'Heute, ' if d == today else ''}{WEEKDAYS[d.weekday()]} {d:%d.%m.%Y}"
+            is_current = d == today
+
+        per = {}
+        for b in rows:
+            e = per.setdefault(b["pid"], {"project": b["project"], "hours": 0.0, "n": 0})
+            e["hours"] += b["hours"]
+            e["n"] += 1
+        parts = sorted(per.items(), key=lambda kv: -kv[1]["hours"])
+        total = sum(e["hours"] for _, e in parts)
+
+        tk.Label(self.body, text=title, font=Picker.FONT_TITLE, bg=self.BG, anchor="w").pack(fill="x")
+        sub = (f"Summe {fmt_h(total)}   ·   {len(rows)} Buchung{'en' if len(rows) != 1 else ''}"
+               f"   ·   {len(parts)} Projekt{'e' if len(parts) != 1 else ''}")
+        tk.Label(self.body, text=sub, font=Picker.FONT_SMALL, fg="#5f6b5f", bg=self.BG,
+                 anchor="w").pack(fill="x", pady=(0, 4))
+        if bad:
+            tk.Label(self.body, text=f"⚠  {bad} Zeile{'n' if bad != 1 else ''} in buchungen.csv "
+                                     f"nicht lesbar (Datum/Uhrzeit prüfen)",
+                     font=Picker.FONT_SMALL, fg="#c62828", bg=self.BG, anchor="w").pack(fill="x")
+        st = load_json(STATE_FILE, {}) if is_current else {}   # „Läuft“ nur bei heute/diesem Monat
+        if st.get("start"):
+            started = datetime.fromisoformat(st["start"])
+            run = str(datetime.now() - started).split(".")[0][:-3]
+            sel = st.get("sel", {})
+            tk.Label(self.body, text=f"●  Läuft: {split_name(sel.get('project', ''))[0]} · "
+                                     f"{sel.get('task', '')}  seit {started:%H:%M}  ({run} h, "
+                                     f"noch nicht enthalten)",
+                     font=Picker.FONT_SMALL, fg=Picker.ACCENT, bg=self.BG, anchor="w").pack(
+                fill="x", pady=(0, 6))
+
+        if view == "day" and (rows or st.get("start")):
+            running = datetime.fromisoformat(st["start"]) if st.get("start") else None
+            # unten verankern: Kreisgrafik und Tabelle stehen in Tages- und Monatsansicht gleich
+            day_timeline(self.body, rows, self.color_for, running, bg=self.BG, day=d).pack(
+                side="bottom", fill="x", pady=(12, 0))
+
+        main = tk.Frame(self.body, bg=self.BG)
+        main.pack(fill="both", expand=True, pady=(8, 0))
+        left = tk.Frame(main, bg=self.BG)
+        left.pack(side="left", anchor="n", padx=(0, 22))
+        canvas = tk.Canvas(left, width=260, height=260, bg=self.BG, highlightthickness=0)
+        canvas.pack()
+        self.draw_pie(canvas, [(e["hours"], self.color_for(pid)) for pid, e in parts], total)
+
+        scroll = ScrollFrame(main)
+        scroll.outer.pack(side="left", fill="both", expand=True, anchor="n")
+        attach_scroll(self.win, scroll.yscroll, scroll.xscroll, wheel_factor=3)
+        right = scroll.inner
+        if not rows:
+            tk.Label(right, text="Keine Buchungen in diesem Zeitraum.", font=Picker.FONT,
+                     fg="#8a948a", bg="#ffffff", padx=24, pady=24).pack()
+            return
+        if view == "month":
+            self.table(right, ["", "Projekt", "", "Stunden", "Anteil"],
+                       [(self.color_for(pid), *split_name(e["project"]), fmt_h(e["hours"]),
+                         f"{e['hours'] / total * 100:.0f} %" if total else "–") for pid, e in parts],
+                       footer=("", "Summe", "", fmt_h(total), "100 %"))
+        else:
+            groups = {}
+            for bk in rows:                       # Reihenfolge: erste Buchung des Tages zuerst
+                groups.setdefault(bk["pid"], []).append(bk)
+            self.day_table(right, groups, total)
+
+    def day_table(self, parent, groups, total):
+        """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme), darunter die Buchungen."""
+        import tkinter as tk
+        white, stripe, grey = "#ffffff", "#f4f7f4", "#5f6b5f"
+        bold = (Picker.FONT[0], Picker.FONT[1], "bold")
+        titles = ["", "Zeit", "Vorgang", "Bemerkung", "Stunden"]
+        notes, heads = [], []
+        for c, h in enumerate(titles):
+            tk.Label(parent, text=h, font=Picker.FONT_SMALL, fg=grey, bg=white,
+                     anchor="e" if h == "Stunden" else "w").grid(
+                row=0, column=c, sticky="ew", padx=(14 if c == 0 else 8, 8), pady=(10, 2))
+        r = 1
+        for pid, items in groups.items():
+            code, desc = split_name(items[0]["project"])
+            sub = sum(bk["hours"] for bk in items)
+            tk.Frame(parent, height=1, bg="#e3e7e3").grid(row=r, column=0, columnspan=6, sticky="ew",
+                                                         padx=10, pady=(8, 0))
+            r += 1
+            tk.Label(parent, text="■", font=("Helvetica", 17), fg=self.color_for(pid), bg=white).grid(
+                row=r, column=0, sticky="nsew", ipadx=12)
+            head = tk.Label(parent, text=f"{code}  ·  {desc}" if code else desc, font=bold, bg=white,
+                            anchor="w", justify="left", wraplength=520)
+            head.grid(row=r, column=1, columnspan=3, sticky="nsew", ipadx=8, ipady=6)
+            heads.append(head)
+            tk.Label(parent, text=fmt_h(sub), font=bold, bg=white, anchor="e").grid(
+                row=r, column=4, sticky="nsew", ipadx=8, ipady=6)
+            r += 1
+            for n, bk in enumerate(items):
+                bg = stripe if n % 2 == 0 else white
+                vals = ("", f"{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
+                for c, val in enumerate(vals):
+                    lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b",
+                                   anchor="ne" if c == 4 else "nw", justify="left")
+                    lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
+                    if c == 3:      # Bemerkung: vollständig, Umbruch passend zur Fensterbreite
+                        lab.configure(wraplength=360)
+                        notes.append(lab)
+                        if not str(val).strip():
+                            lab.configure(text="⚠  Bemerkung fehlt", fg="#8a5a00", bg="#fff3c4")
+                r += 1
+        tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=6, sticky="ew",
+                                                       padx=10, pady=(8, 0))
+        tk.Label(parent, text="Summe", font=bold, bg=white, anchor="w").grid(
+            row=r + 1, column=1, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
+        tk.Label(parent, text=fmt_h(total), font=bold, bg=white, anchor="e").grid(
+            row=r + 1, column=4, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
+        tk.Frame(parent, width=10, bg=white).grid(row=0, column=5, sticky="ns")
+        parent.columnconfigure(3, weight=1)
+
+        def rewrap(ev=None):
+            """Umbruchbreite an den sichtbaren Bereich anpassen (statt waagerecht zu scrollen)."""
+            canvas = parent.master
+            avail = canvas.winfo_width()
+            if avail <= 1:
+                return
+            colw = lambda c: parent.grid_bbox(c, 0)[2]        # Breite der Spalte c
+            fixed = sum(colw(c) for c in (0, 1, 2, 4, 5))
+            note_w = max(140, avail - fixed - 30)
+            head_w = max(200, avail - colw(0) - colw(4) - colw(5) - 40)
+            for lab in notes:
+                if int(lab.cget("wraplength")) != note_w:
+                    lab.configure(wraplength=note_w)
+            for lab in heads:
+                if int(lab.cget("wraplength")) != head_w:
+                    lab.configure(wraplength=head_w)
+        parent.master.bind("<Configure>", rewrap, add="+")
+        parent.after_idle(rewrap)
+
+    def table(self, parent, headers, rows, footer):
+        import tkinter as tk
+        num_cols = {i for i, h in enumerate(headers) if h in ("Stunden", "Anteil")}
+        for c, h in enumerate(headers):
+            tk.Label(parent, text=h, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff",
+                     anchor="e" if c in num_cols else "w").grid(
+                row=0, column=c, sticky="ew", padx=(14 if c == 0 else 8, 14 if c == len(headers) - 1 else 8),
+                pady=(10, 4))
+        for r, row in enumerate(rows, start=1):
+            bg = "#f4f7f4" if r % 2 == 0 else "#ffffff"
+            last = len(headers) - 1
+            tk.Label(parent, text="■", font=("Helvetica", 17), fg=row[0], bg=bg).grid(
+                row=r, column=0, sticky="nsew", ipadx=12)
+            for c, val in enumerate(row[1:], start=1):
+                tk.Label(parent, text=val, font=Picker.FONT, bg=bg, anchor="e" if c in num_cols else "w",
+                         wraplength=460 if c in (2, 3, 4) else 0, justify="left").grid(
+                    row=r, column=c, sticky="nsew", ipadx=8, ipady=7)
+                if c == last:   # rechter Rand
+                    tk.Frame(parent, width=10, bg=bg).grid(row=r, column=c + 1, sticky="ns")
+        r = len(rows) + 1
+        tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=len(headers),
+                                                       sticky="ew", padx=10, pady=(4, 0))
+        for c, val in enumerate(footer):
+            if c == 0:
+                continue
+            tk.Label(parent, text=val, font=(Picker.FONT[0], Picker.FONT[1], "bold"), bg="#ffffff",
+                     anchor="e" if c in num_cols else "w").grid(
+                row=r + 1, column=c, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
+        tk.Frame(parent, width=10, bg="#ffffff").grid(row=0, column=len(headers), sticky="ns")
+        for c in range(len(headers)):
+            parent.columnconfigure(c, weight=1 if c in (2, 3, 4) else 0)
+
+    @staticmethod
+    def draw_pie(cv, parts, total, size=250):
+        c, r = size / 2 + 5, size / 2
+        box = (c - r, c - r, c + r, c + r)
+        if total <= 0:
+            cv.create_oval(*box, fill="#e4e8e4", outline="")
+        else:
+            start = 90.0
+            for hours, color in parts:
+                ext = -360.0 * hours / total
+                if abs(ext) >= 359.9:
+                    cv.create_oval(*box, fill=color, outline="")
+                else:
+                    cv.create_arc(*box, start=start, extent=ext, fill=color, outline="#ffffff",
+                                  width=2, style="pieslice")
+                if hours / total >= 0.06:
+                    mid = math.radians(start + ext / 2)
+                    cv.create_text(c + r * 0.74 * math.cos(mid), c - r * 0.74 * math.sin(mid),
+                                   text=f"{hours / total * 100:.0f} %", fill="#ffffff",
+                                   font=("Helvetica", 12, "bold"))
+                start += ext
+        hole = r * 0.48
+        cv.create_oval(c - hole, c - hole, c + hole, c + hole, fill=Overview.BG, outline="")
+        cv.create_text(c, c - 9, text=fmt_h(total), font=("Helvetica", 18, "bold"), fill="#1b1b1b")
+        cv.create_text(c, c + 16, text="gesamt", font=("Helvetica", 12), fill="#5f6b5f")
+
+
+# =========================================================================== App
+def is_button(msg, button):
+    if button["type"] == "note_on":
+        return msg.type == "note_on" and msg.note == button["number"] and msg.velocity > 0
+    return (msg.type == "control_change" and msg.control == button["number"]
+            and msg.value >= button.get("press_min", 64))
+
+
+class App:
+    def __init__(self, cfg):
+        try:
+            import tkinter as tk
+            self.root = tk.Tk()
+        except Exception as e:
+            sys.exit(f"tkinter nicht verfügbar ({e}).\n"
+                     "macOS/Homebrew:  brew install python-tk@3.X  (3.X = deine Python-Version)")
+        self.root.withdraw()
+        self.cfg = cfg
+        self.button = cfg.get("button") or sys.exit("Kein Knopf konfiguriert – zuerst --learn ausführen.")
+        self.data = load_json(PROJECTS_FILE, {"projects": []})
+        self.projects = self.data.setdefault("projects", [])
+        self.picker = Picker(self.root)
+        self.overview = Overview(self.root, self)
+        self.touch = TouchInfo(self.root, self)
+        self.near, self.touch_hide_job = None, None
+        self.pending_press = None
+        self.blink_job = None
+        self.pulse_job, self.pulse_phase = None, 0.0
+        self.led = Led()
+        self.pin = self.pout = self.port_name = None
+        self.next_connect = self.last_check = self.last_press = 0.0
+        self.wheel_last, self.wheel_acc, self.wheel_time = None, 0, 0.0
+        if not self.projects:
+            sys.exit("projects.json fehlt oder enthält keine Projekte.")
+
+    # ---------- MIDI-Verbindung
+    def connect(self):
+        if time.monotonic() < self.next_connect:
+            return
+        self.next_connect = time.monotonic() + 3
+        needle = self.cfg.get("midi_name", "timeBuzzer")
+        name = find_port(mido.get_input_names(), needle)
+        if not name:
+            log("Warte auf timeBuzzer …")
+            return
+        self.pin = mido.open_input(name)
+        out = find_port(mido.get_output_names(), needle)
+        self.pout = mido.open_output(out) if out else None
+        self.port_name, self.led = name, Led(self.pout)
+        log(f"Verbunden mit {name}")
+        st = load_json(STATE_FILE, {})
+        if st.get("start"):
+            sel = st.get("sel", {})
+            log(f"Laufende Erfassung seit {st['start']} wird fortgesetzt: {sel.get('task', '')}")
+        self.led.set(*(GREEN if st.get("start") else OFF))
+
+    def disconnect(self):
+        for p in (self.pin, self.pout):
+            try:
+                p and p.close()
+            except Exception:
+                pass
+        self.pin = self.pout = None
+        self.led = Led()
+
+    def poll(self):
+        try:
+            if not self.pin:
+                self.connect()
+            else:
+                for msg in self.pin.iter_pending():
+                    self.handle(msg)
+                if time.monotonic() - self.last_check > 5:
+                    self.last_check = time.monotonic()
+                    if self.port_name not in mido.get_input_names():
+                        raise OSError("Gerät getrennt")
+            if self.pulse_job is None and self.cfg.get("idle_pulse", True) and self.is_idle():
+                self.pulse_tick()
+            if self.overview.is_open() and self.overview.idle_for() > self.cfg.get("overview_timeout_s", 60):
+                self.overview.close()
+            if self.picker.is_open() and self.picker.idle_for() > self.cfg.get("picker_timeout_s", 30):
+                log("Popup geschlossen (Zeitüberschreitung)")
+                self.picker.timeout()
+        except OSError as e:
+            log(f"MIDI-Verbindung verloren ({e})")
+            self.disconnect()
+        self.root.after(20, self.poll)
+
+    def drain(self):
+        if self.pin:
+            for _ in self.pin.iter_pending():
+                pass
+        self.wheel_last = None
+
+    # ---------- Eingaben
+    def handle(self, msg):
+        if is_button(msg, self.button):
+            now = time.monotonic()
+            if now - self.last_press >= self.cfg.get("bounce_s", 0.08):   # nur Prellen filtern
+                self.last_press = now
+                self.press()
+        elif msg.type == "control_change" and msg.control == CC_WHEEL:
+            self.wheel(msg.value)
+        elif msg.type == "control_change" and msg.control == CC_PROXIMITY:
+            self.proximity(msg.value)
+
+    def proximity(self, value):
+        """CC 81: Hand am/nahe dem Knopf. Standard laut Protokolldoku: < 64 = Hand da.
+        Der Wert wird etwa alle 1,5 s wiederholt – es zählen nur Zustandswechsel."""
+        near = value < 64 if self.cfg.get("touch_active_low", True) else value >= 64
+        if near == self.near:
+            return
+        self.near = near
+        if not self.cfg.get("touch_popup", True):
+            return
+        if self.touch_hide_job is not None:
+            self.root.after_cancel(self.touch_hide_job)
+            self.touch_hide_job = None
+        if near:
+            if (load_json(STATE_FILE, {}).get("start") and not self.picker.is_open()
+                    and not self.overview.is_open() and self.pending_press is None):
+                self.touch.open()
+        elif self.touch.is_open():
+            delay = int(self.cfg.get("touch_hide_delay_s", 1.0) * 1000)
+            self.touch_hide_job = self.root.after(delay, self.touch.close)
+
+    def wheel(self, value):
+        if self.wheel_last is None:
+            self.wheel_last = value
+            return
+        d = (value - self.wheel_last + 64) % 128 - 64
+        self.wheel_last = value
+        target = (self.picker if self.picker.is_open()
+                  else self.overview if self.overview.is_open() else None)
+        if target is None:
+            return
+        if self.cfg.get("wheel_invert"):
+            d = -d
+        # Beschleunigung: schnelles Drehen springt mehrere Einträge pro Raste
+        now = time.monotonic()
+        dt, self.wheel_time = now - self.wheel_time, now
+        if self.cfg.get("wheel_accel", True):
+            if dt < 0.03:
+                d *= 3
+            elif dt < 0.07:
+                d *= 2
+        self.wheel_acc += d
+        step = max(1, int(self.cfg.get("wheel_step", 1)))
+        while abs(self.wheel_acc) >= step:
+            s = 1 if self.wheel_acc > 0 else -1
+            target.move(s)
+            self.wheel_acc -= s * step
+
+    def press(self):
+        self.touch.close()                     # reines Info-Popup weicht jeder Bedienung
+        # In offenen Fenstern wirkt der Druck sofort.
+        if self.overview.is_open():
+            return self.overview.close()
+        if self.picker.is_open():
+            return self.picker.confirm()
+        # Sonst: kurz warten, ob ein zweiter Druck folgt (Doppelklick = Übersicht).
+        if self.pending_press is not None:
+            self.root.after_cancel(self.pending_press)
+            self.pending_press = None
+            log("◎ Übersicht geöffnet")
+            self.wheel_acc = 0
+            return self.overview.open("day")
+        window = int(self.cfg.get("double_press_s", 0.4) * 1000)
+        self.pending_press = self.root.after(window, self.single_press)
+
+    def single_press(self):
+        self.pending_press = None
+        if load_json(STATE_FILE, {}).get("start"):
+            self.stop()
+        else:
+            self.pick_project()
+
+    # ---------- Auswahl
+    def save_projects(self):
+        save_json(PROJECTS_FILE, self.data)
+
+    @staticmethod
+    def set_hidden(obj, active):
+        if active:
+            obj.pop("hidden", None)
+        else:
+            obj["hidden"] = True
+
+    def project_items(self):
+        return [(("✕", "Abbrechen"), None, None)] + [
+            (split_name(p.get("label") or p["name"]), p, not p.get("hidden")) for p in self.projects]
+
+    @staticmethod
+    def task_label(t):
+        """Anzeige in der Vorgangsliste: Name, dahinter der Pfad in [ ]."""
+        if t.get("label"):
+            return t["label"]
+        return f"{t['name']}   [{t['path']}]" if t.get("path") else t["name"]
+
+    def task_items(self, p):
+        return [("←  zurück zur Projektauswahl", "back", None)] + [
+            (self.task_label(t), t, not t.get("hidden")) for t in p.get("tasks", [])]
+
+    def toggle_project(self, p, active):
+        self.set_hidden(p, active)
+        self.save_projects()
+        log(f"{'☑ eingeblendet' if active else '☐ ausgeblendet'}: {p.get('label') or p['name']}")
+        return self.project_items()
+
+    def toggle_task(self, p, t, active):
+        self.set_hidden(t, active)
+        self.save_projects()
+        log(f"{'☑ eingeblendet' if active else '☐ ausgeblendet'}: {t.get('label') or t['name']}")
+        return self.task_items(p)
+
+    def pick_project(self, preselect_id=None):
+        last = load_json(LAST_FILE, {})
+        pid = preselect_id or last.get("project_id")
+        items = self.project_items()
+        pre = next((i for i, (_, p, on) in enumerate(items) if p and on and p["id"] == pid), 1)
+        self.wheel_acc = 0
+        self.led.set(*YELLOW)
+        self.picker.open("Projekt wählen", items, pre, self.chose_project, geo_key="picker_project",
+                         on_toggle=self.toggle_project)
+
+    def chose_project(self, p):
+        if not isinstance(p, dict):
+            self.led.set(*OFF)
+            return
+        tasks = p.get("tasks", [])
+        if len(tasks) == 1:
+            return self.start(self.selection(p, tasks[0]))
+        last = load_json(LAST_FILE, {})
+        items = self.task_items(p)
+        pre = next((i for i, (_, t, on) in enumerate(items)
+                    if isinstance(t, dict) and on and t["id"] == last.get("task_id")), 1)
+        code, desc = split_name(p.get("label") or p["name"])
+        self.wheel_acc = 0
+        self.picker.open("Vorgang wählen", items, pre, lambda t: self.chose_task(p, t), geo_key="picker_task",
+                         subtitle=f"{code}  ·  {desc}" if code else desc,
+                         on_toggle=lambda t, on: self.toggle_task(p, t, on))
+
+    def chose_task(self, p, t):
+        if t is None or t is TIMEOUT:
+            self.led.set(*OFF)
+        elif t == "back":
+            self.pick_project(preselect_id=p["id"])
+        else:
+            self.start(self.selection(p, t))
+
+    def selection(self, p, t):
+        return {"project_id": p["id"], "project": p.get("label") or p["name"],
+                "task_id": t["id"], "task": t.get("label") or t["name"], "task_path": t.get("path", ""),
+                "activity_id": str(t.get("default_activity") or self.cfg["booking"].get("activity_id", ""))}
+
+    # ---------- Start / Stopp
+    def start(self, sel):
+        save_json(STATE_FILE, {"start": datetime.now().isoformat(timespec="seconds"), "sel": sel})
+        if sel:
+            last = load_json(LAST_FILE, {})
+            last.update(project_id=sel["project_id"], task_id=sel["task_id"])
+            save_json(LAST_FILE, last)
+        self.led.set(*GREEN)
+        log(f"▶ Gestartet: {sel.get('project', '')[:50]} / {sel.get('task', '')}")
+        secs = float(self.cfg.get("start_popup_s", 1.5))   # 0 = kein Popup beim Start
+        if secs > 0:
+            self.touch.open(auto_close_s=secs)
+
+    def stop(self):
+        """Knopfdruck bei laufender Erfassung: immer erst fragen (fortsetzen / behalten / löschen).
+        Datum, Beginn und Ende sind editierbar – z. B. zum Nacherfassen."""
+        st = load_json(STATE_FILE, {})
+        start, end, sel = datetime.fromisoformat(st["start"]), datetime.now(), st.get("sel", {})
+        note0 = st.get("note", "")
+        loc0 = st.get("location") or self.cfg["booking"].get("work_location", "remote")
+        # state.json bleibt bestehen, bis wirklich gebucht oder bewusst gelöscht wurde –
+        # so geht bei Absturz, Zeitüberschreitung oder Schreibfehler nichts verloren.
+        defaults = {"date": f"{start:%d.%m.%Y}", "from": f"{start:%H:%M}", "to": f"{end:%H:%M}"}
+
+        def parse(vals):
+            """Feldwerte -> (beginn, ende). Unveränderte Felder behalten die Sekunden."""
+            d = parse_date(vals["date"])
+            s_t, e_t = parse_time(vals["from"]), parse_time(vals["to"])
+            s_dt = start if (vals["date"], vals["from"]) == (defaults["date"], defaults["from"]) \
+                else datetime.combine(d, s_t)
+            e_dt = datetime.combine(d, e_t)
+            if (vals["to"], vals["date"]) == (defaults["to"], defaults["date"]):
+                e_dt = end
+            elif e_dt <= s_dt:                   # z. B. 22:00 – 01:00 -> Ende am Folgetag
+                e_dt += timedelta(days=1)
+            return s_dt, e_dt
+
+        def validate(vals):
+            try:
+                s_dt, e_dt = parse(vals)
+            except ValueError:
+                return "Datum als TT.MM.JJJJ, Zeiten als HH:MM eingeben"
+            if s_dt > datetime.now():
+                return "Beginn liegt in der Zukunft"
+            if e_dt - s_dt > timedelta(hours=24):
+                return "Erfassung länger als 24 Stunden"
+            return None
+
+        def booked_text(s_dt, e_dt):
+            last = load_json(LAST_FILE, {})
+            last_end = datetime.fromisoformat(last["last_end"]) if last.get("last_end") else None
+            bs, be = booking_slot(s_dt, e_dt, self.cfg["booking"].get("round_minutes", 15), last_end)
+            return f"✔  Beenden und behalten  –  wird als {fmt_hours(be - bs)} gebucht"
+
+        def refresh(vals):                       # bei jeder Eingabe: Titel + Buchungsdauer
+            s_dt, e_dt = parse(vals)
+            self.picker.set_title(f"{fmt_duration(e_dt - s_dt)} erfasst")
+            self.picker.set_item_text(1, booked_text(s_dt, e_dt))
+
+        def done(choice):
+            note = self.picker.entry_text           # Bemerkung bleibt in jedem Fall erhalten
+            loc = (self.picker.field_values or {}).get("loc", loc0)
+            vals = self.picker.field_values or defaults
+            try:
+                s_dt, e_dt = parse(vals) if not validate(vals) else (start, end)
+            except ValueError:
+                s_dt, e_dt = start, end
+            if choice == "discard":              # Zeitänderung verwerfen -> ursprüngliche Zeiten
+                self.resume(start, sel, note, loc)
+            elif choice in (True, False):
+                self.finish(s_dt, e_dt, sel, choice, note, loc)
+            else:                                # Fortsetzen, Esc, Zeitüberschreitung
+                self.resume(s_dt, sel, note, loc)
+
+        log(f"■ Gestoppt nach {fmt_duration(end - start)} – Rückfrage: fortsetzen, behalten oder löschen?")
+        self.blink(GREEN)
+        items = [("▶  Aktuelle Erfassung fortsetzen", "resume"),
+                 (booked_text(start, end), True),
+                 ("✕  Beenden und löschen  –  nichts buchen", False)]
+        self.wheel_acc = 0
+        self.picker.open(f"{fmt_duration(end - start)} erfasst", items, 0, done, geo_key="picker_stop",
+                         info=self.running_info(sel, start)[:2],
+                         fields=[("date", "Datum", defaults["date"], 11),
+                                 ("from", "Von", defaults["from"], 6),
+                                 ("to", "Bis", defaults["to"], 6),
+                                 ("loc", "Einsatzort", loc0, None, LOCATIONS)],
+                         validate=validate, on_fields=refresh,
+                         error_items=[("↩  Änderung verwerfen und fortsetzen", "discard")],
+                         entry=note0 or self.cfg["booking"].get("default_note", ""))
+
+    @staticmethod
+    def running_info(sel, start, note="", location=None):
+        """Übersichtsblock: worauf gerade erfasst wird."""
+        code, desc = split_name(sel.get("project", ""))
+        task = sel.get("task", "–")
+        if sel.get("task_path"):
+            task += f"   [{sel['task_path']}]"
+        rows = [("Projekt", f"{code}  ·  {desc}" if code else desc or "–"),
+                ("Vorgang", task),
+                ("Erfasst seit", f"{start:%H:%M:%S} Uhr")]
+        if location:
+            rows.append(("Einsatzort", LOCATION_NAMES.get(location, location)))
+        if note:
+            rows.append(("Bemerkung", note))
+        return rows
+
+    # ---------- Ruhe-Anzeige: Ring pulsiert gelb, solange keine Erfassung läuft
+    def is_idle(self):
+        return (self.pin is not None and not STATE_FILE.exists() and not self.picker.is_open()
+                and not self.overview.is_open() and self.blink_job is None
+                and self.pending_press is None)
+
+    def pulse_tick(self):
+        """Sanftes Pulsieren (Sinus). Prüft bei jedem Schritt selbst, ob noch Ruhezustand ist,
+        damit es keine andere LED-Anzeige überschreibt."""
+        self.pulse_job = None
+        if not self.cfg.get("idle_pulse", True) or not self.is_idle():
+            self.pulse_phase = 0.0
+            return
+        step_s = 0.1
+        self.pulse_phase = (self.pulse_phase + step_s / max(0.5, self.cfg.get("idle_pulse_s", 2.5))) % 1.0
+        low = min(1.0, max(0.0, float(self.cfg.get("idle_min", 0.35))))   # dunkelster Punkt
+        k = low + (1 - low) * (0.5 - 0.5 * math.cos(2 * math.pi * self.pulse_phase))
+        r, g, b = self.cfg.get("idle_color", [127, 90, 0])
+        self.led.set(round(r * k), round(g * k), round(b * k))
+        self.pulse_job = self.root.after(int(step_s * 1000), self.pulse_tick)
+
+    # ---------- LED-Blinken (läuft im Tk-Takt, blockiert nichts)
+    def blink(self, rgb, interval_ms=None):
+        self.stop_blink()
+        interval = int(interval_ms or self.cfg.get("blink_ms", 400))
+        state = {"on": False}
+
+        def tick():
+            state["on"] = not state["on"]
+            self.led.set(*(rgb if state["on"] else OFF))
+            self.blink_job = self.root.after(interval, tick)
+        tick()
+
+    def stop_blink(self):
+        if self.blink_job is not None:
+            self.root.after_cancel(self.blink_job)
+            self.blink_job = None
+
+    def resume(self, start, sel, note="", location=None):
+        self.stop_blink()
+        state = {"start": start.isoformat(timespec="seconds"), "sel": sel}
+        if note:
+            state["note"] = note
+        if location:
+            state["location"] = location
+        save_json(STATE_FILE, state)
+        self.led.set(*GREEN)
+        log(f"▶ Erfassung läuft weiter seit {start:%H:%M:%S}")
+        self.drain()
+
+    def finish(self, start, end, sel, keep, note=None, location=None):
+        self.stop_blink()
+        self.led.set(*OFF)
+        if not keep:
+            return self.discard()
+        b = self.cfg["booking"]
+        last = load_json(LAST_FILE, {})
+        last_end = datetime.fromisoformat(last["last_end"]) if last.get("last_end") else None
+        s, e = booking_slot(start, end, b.get("round_minutes", 15), last_end)
+        note = (note if note is not None else b.get("default_note", "")).strip()
+        if not b.get("show_summary", True):
+            return self.book(s, e, sel, note, location, start)
+
+        code, desc = split_name(sel.get("project", ""))
+        acts = load_json(PROJECTS_FILE, {}).get("activities", {})
+        act = sel.get("activity_id") or b.get("activity_id", "")
+        day = f"{WEEKDAYS[s.weekday()]}, {s:%d.%m.%Y}"
+        info = [("Projekt", f"{code}  ·  {desc}" if code else desc or "–"),
+                ("Vorgang", sel.get("task", "–")),
+                ("Tätigkeit", f"{act} ({acts[act]})" if act in acts else str(act or "–")),
+                ("Einsatzort", LOCATION_NAMES.get(location or b.get("work_location", "remote"),
+                                                  location or "–")),
+                ("Datum", day if s.date() == e.date() or e.time() == datetime.min.time()
+                 else f"{day} – {WEEKDAYS[e.weekday()]}, {e:%d.%m.%Y}"),
+                ]
+        if note:                                 # Bemerkung nur anzeigen, wenn erfasst (nicht editierbar)
+            info.append(("Bemerkung", note))
+        items = [(f"✔  Buchen  ({fmt_hours(e - s)})", "book"),
+                 ("↩  Zurück zur laufenden Erfassung  –  nichts buchen", None)]
+        self.led.set(*YELLOW)
+        self.wheel_acc = 0
+        self.picker.open("Buchung prüfen", items, 0,
+                         lambda c: self.summary_done(c, s, e, sel, location, start, note),
+                         geo_key="picker_summary", info=info,
+                         visual=lambda parent: time_block(parent, s, e, warn_no_note=not note))
+
+    def summary_done(self, choice, s, e, sel, location=None, start=None, note=""):
+        self.led.set(*OFF)
+        if choice != "book":                    # Zurück, Esc oder Zeitüberschreitung:
+            if choice is TIMEOUT:               # nie automatisch buchen oder verwerfen
+                log("Zeitüberschreitung bei „Buchung prüfen“ – Erfassung läuft weiter")
+            return self.resume(start or s, sel, note, location)
+        self.book(s, e, sel, note, location, start)
+
+    def discard(self):
+        STATE_FILE.unlink(missing_ok=True)
+        log("✕ Erfassung verworfen – nichts gebucht")
+        self.led.flash(RED)
+        self.drain()
+
+    def book(self, s, e, sel, note, location=None, start=None):
+        log(f"■ Buchung: {s:%H:%M}–{e:%H:%M} ({fmt_hours(e - s)})")
+        entries = build_entries(s, e, self.cfg, note, sel, location)
+        try:
+            append_csv(entries, sel)
+        except OSError as err:                  # z. B. buchungen.csv in Excel geöffnet
+            log(f"✘ Buchung konnte nicht gespeichert werden: {err}")
+            self.resume(start or s, sel, note, location)
+            self.led.flash(RED, after=GREEN)
+            try:
+                from tkinter import messagebox
+                messagebox.showerror(
+                    "timeBuzzer – Buchung nicht gespeichert",
+                    "Die Buchung konnte nicht in buchungen.csv geschrieben werden.\n"
+                    "Ist die Datei gerade in Excel geöffnet?\n\n"
+                    f"{err}\n\nDie Erfassung läuft weiter – nichts ist verloren. "
+                    "Datei schließen und erneut beenden.", parent=self.root)
+            except Exception:
+                pass
+            return
+        STATE_FILE.unlink(missing_ok=True)      # erst jetzt: Buchung ist sicher gespeichert
+        self.led.flash(BLUE)
+        last = load_json(LAST_FILE, {})
+        last.update(last_end=e.isoformat(timespec="seconds"))
+        save_json(LAST_FILE, last)
+        self.drain()
+
+    def run(self):
+        self.root.after(100, self.poll)
+        try:
+            self.root.mainloop()
+        except KeyboardInterrupt:
+            pass
+        log("Beendet. (Eine laufende Erfassung bleibt in state.json erhalten.)")
+
+
+# =========================================================================== Hilfsmodi
+def open_in(cfg):
+    name = find_port(mido.get_input_names(), cfg.get("midi_name", "timeBuzzer"))
+    if not name:
+        sys.exit(f"Kein timeBuzzer gefunden. MIDI-Eingänge: {mido.get_input_names()}")
+    return mido.open_input(name)
+
+
+def listen(cfg):
+    with open_in(cfg) as pin:
+        print("Rohdaten mit Zeitstempel (Strg+C beendet). CC 80 = Drehrad, CC 81 = Annäherung:")
+        t0 = last = time.monotonic()
+        for msg in pin:
+            now = time.monotonic()
+            print(f"{now - t0:8.3f} s  (+{now - last:6.3f})  {msg}", flush=True)
+            last = now
+
+
+def learn(cfg):
+    with open_in(cfg) as pin:
+        print("Bitte jetzt den Knopf drücken …")
+        for msg in pin:
+            if msg.type == "note_on" and msg.velocity > 0:
+                cfg["button"] = {"type": "note_on", "number": msg.note}
+            elif (msg.type == "control_change" and msg.control not in (CC_WHEEL, CC_PROXIMITY)
+                  and msg.value > 0):
+                cfg["button"] = {"type": "control_change", "number": msg.control, "press_min": 64}
+            else:
+                continue
+            save_json(CONFIG_FILE, cfg)
+            print(f"Gelernt: {cfg['button']}  -> in config.json gespeichert")
+            return
+
+
+def main():
+    ap = argparse.ArgumentParser(description="timeBuzzer -> CSV-Zeiterfassung")
+    ap.add_argument("--learn", action="store_true", help="Knopf anlernen")
+    ap.add_argument("--listen", action="store_true", help="rohe MIDI-Events anzeigen")
+    args = ap.parse_args()
+
+    cfg = load_json(CONFIG_FILE, None)
+    if cfg is None:
+        sys.exit("config.json fehlt – config.example.json kopieren und anpassen.")
+    if args.listen:
+        return listen(cfg)
+    if args.learn:
+        return learn(cfg)
+    App(cfg).run()
+
+
+if __name__ == "__main__":
+    main()

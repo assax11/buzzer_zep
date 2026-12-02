@@ -1,0 +1,55 @@
+{
+  "_hinweis": "Beispiel. Eigene Projekte/Vorgänge eintragen (IDs wie in ZEP). 'hidden': true blendet aus, 'path' = übergeordnete Gliederung.",
+  "activities": {
+    "10": "Beratung / Consulting",
+    "30": "Schulung",
+    "50": "Administration"
+  },
+  "projects": [
+    {
+      "id": 1001,
+      "name": "DE000001 (Kunde A – Einführung S/4HANA Utilities)",
+      "tasks": [
+        {
+          "id": 2001,
+          "name": "V01.04 (Mako)",
+          "path": "V01 (Explore)",
+          "default_activity": "10"
+        },
+        {
+          "id": 2002,
+          "name": "V02.04 (Mako)",
+          "path": "V02 (Realize)",
+          "default_activity": "10"
+        }
+      ]
+    },
+    {
+      "id": 1002,
+      "name": "DE000002 (Kunde B – Change Request)",
+      "tasks": [
+        {
+          "id": 2003,
+          "name": "001 (CR Umsetzung)",
+          "default_activity": "10"
+        }
+      ]
+    },
+    {
+      "id": 1003,
+      "name": "DE900000 (Intern)",
+      "tasks": [
+        {
+          "id": 2004,
+          "name": "Teamführung",
+          "default_activity": "50"
+        },
+        {
+          "id": 2005,
+          "name": "Weiterbildung",
+          "default_activity": "30"
+        }
+      ]
+    }
+  ]
+}
