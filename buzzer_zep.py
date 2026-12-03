@@ -874,17 +874,63 @@ def load_bookings():
     return out, bad
 
 
-def delete_booking(bk):
-    """Eine Buchung aus buchungen.csv entfernen. Die Zeile wird über Position UND Inhalt
-    wiedergefunden – hat sich die Datei inzwischen geändert, wird nichts gelöscht."""
-    rows = read_csv()
+def find_booking(rows, bk):
+    """Index einer Buchung in rows – über Position UND Inhalt. Hat sich die Datei inzwischen
+    geändert und die Zeile ist nicht mehr da, gibt es einen Fehler statt einer falschen Zeile."""
     i = bk["idx"]
-    if not (0 <= i < len(rows) and rows[i] == bk["raw"]):
-        i = next((n for n, r in enumerate(rows) if r == bk["raw"]), None)
-        if i is None:
-            raise LookupError("Buchung nicht mehr in buchungen.csv gefunden")
-    del rows[i]
+    if 0 <= i < len(rows) and rows[i] == bk["raw"]:
+        return i
+    i = next((n for n, r in enumerate(rows) if r == bk["raw"]), None)
+    if i is None:
+        raise LookupError("Buchung nicht mehr in buchungen.csv gefunden")
+    return i
+
+
+def delete_booking(bk):
+    """Eine Buchung aus buchungen.csv entfernen."""
+    rows = read_csv()
+    del rows[find_booking(rows, bk)]
     write_csv(rows)
+
+
+def save_booking(row, bk=None):
+    """Buchung speichern: bk gesetzt = diese Zeile ersetzen, sonst neue Zeile anhängen."""
+    rows = read_csv()
+    if bk is None:
+        rows.append(row)
+    else:
+        i = find_booking(rows, bk)
+        rows[i] = dict(rows[i], **row)
+    write_csv(rows)
+
+
+def hm_to_min(text, end=False):
+    """'08:15' -> 495. Als Ende zählen '24:00' und '00:00' als Mitternacht (1440)."""
+    t = text.strip()
+    if end and t in ("24:00", "24:00:00", "24"):
+        return 1440
+    if re.fullmatch(r"\d{1,2}", t):                    # „9“ -> 09:00
+        t += ":00"
+    tm = parse_time(t)
+    m = tm.hour * 60 + tm.minute
+    return 1440 if end and m == 0 else m
+
+
+def min_to_hm(m):
+    return "24:00" if m >= 1440 else f"{m // 60:02d}:{m % 60:02d}"
+
+
+def parse_hours(text):
+    """Dauer: '1,25' / '1.25' / '1:15' / '1,25 h' -> Stunden als float."""
+    t = text.strip().lower().replace(" ", "").rstrip("h")
+    if ":" in t:
+        h, m = t.split(":", 1)
+        val = int(h or 0) + int(m or 0) / 60
+    else:
+        val = float(t.replace(",", "."))
+    if not 0 < val <= 24:
+        raise ValueError(text)
+    return val
 
 
 def virtual_screen(w):
@@ -1091,6 +1137,309 @@ class ScrollFrame:
             self.canvas.xview_scroll(n, "units")
 
 
+class BookingEditor:
+    """Dialog zum Bearbeiten (bk gesetzt) oder Hinzufügen einer Buchung – Maus/Tastatur.
+    Von/Bis ändern -> Dauer rechnet mit; Dauer ändern -> Bis rechnet mit."""
+
+    BG = "#f6f7f6"
+
+    def __init__(self, overview, bk=None, day=None):
+        import tkinter as tk
+        from tkinter import ttk
+        self.ov, self.app, self.bk = overview, overview.app, bk
+        self.raw = bk["raw"] if bk else {}
+        b = self.app.cfg["booking"]
+        last = load_json(LAST_FILE, {})
+
+        w = tk.Toplevel(overview.win, bg=self.BG)
+        self.win = w
+        title = "Buchung bearbeiten" if bk else "Buchung hinzufügen"
+        w.title(f"timeBuzzer – {title}")
+        w.transient(overview.win)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        w.bind("<Escape>", lambda ev: self.close())
+        w.bind("<Return>", lambda ev: self.save())
+        w.bind("<Key>", lambda ev: overview.touch(), add="+")
+        pad = dict(padx=22)
+        tk.Label(w, text=title, font=Picker.FONT_TITLE, bg=self.BG, anchor="w").pack(
+            fill="x", pady=(18, 8), **pad)
+
+        box = tk.Frame(w, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
+        box.pack(fill="x", **pad)
+        box.columnconfigure(1, weight=1)
+        lab = lambda r, t: tk.Label(box, text=t, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff",
+                                    anchor="w").grid(row=r, column=0, sticky="w", padx=(14, 12), pady=8)
+        self.root_font = Picker.FONT
+        w.option_add("*TCombobox*Listbox.font", Picker.FONT)
+        st = ttk.Style(w)
+        st.configure("Edit.TCombobox", padding=4, arrowsize=16)
+        st.map("Edit.TCombobox", fieldbackground=[("readonly", "#ffffff")],
+               selectbackground=[("readonly", "#ffffff")], selectforeground=[("readonly", "#1b1b1b")])
+
+        # --- Projekt / Vorgang
+        self.projects = self._project_choices()
+        lab(0, "Projekt")
+        self.cb_proj = ttk.Combobox(box, state="readonly", font=Picker.FONT, width=62, style="Edit.TCombobox",
+                                    values=[t for t, _ in self.projects])
+        self.cb_proj.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=(12, 6))
+        lab(1, "Vorgang")
+        self.cb_task = ttk.Combobox(box, state="readonly", font=Picker.FONT, width=62, style="Edit.TCombobox")
+        self.cb_task.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=6)
+        pid = str(self.raw.get("project_id") or last.get("project_id") or "")
+        pi = next((i for i, (_, p) in enumerate(self.projects) if str(p["id"]) == pid), 0)
+        self.cb_proj.current(pi)
+        self._fill_tasks(str(self.raw.get("project_task_id") or last.get("task_id") or ""))
+        self.cb_proj.bind("<<ComboboxSelected>>", lambda ev: (self._fill_tasks(None), self.validate()))
+        self.cb_task.bind("<<ComboboxSelected>>", lambda ev: self.validate())
+
+        # --- Datum / Von / Bis / Dauer
+        lab(2, "Zeit")
+        tf = tk.Frame(box, bg="#ffffff")
+        tf.grid(row=2, column=1, sticky="w", pady=6)
+
+        def entry(width, value, label=None):
+            if label:
+                tk.Label(tf, text=label, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").pack(
+                    side="left", padx=(14, 6))
+            e = tk.Entry(tf, font=Picker.FONT, width=width, relief="flat", justify="center",
+                         highlightthickness=1, highlightbackground="#cfd5cf",
+                         highlightcolor=Picker.ACCENT)
+            e.insert(0, value)
+            e.pack(side="left", ipady=5)
+            return e
+
+        if bk:
+            d0, f0, t0 = bk["date"], bk["from"], bk["to"]
+        else:                                    # neue Buchung: nach der letzten des Tages
+            d0 = day or datetime.now().date()
+            ends = [x["to"] for x in load_bookings()[0] if x["date"] == d0]
+            f0 = max(ends) if ends else "08:00"
+            f0 = "23:00" if f0 >= "24:00" else f0
+            t0 = min_to_hm(min(1440, hm_to_min(f0) + 60))
+        self.e_date = entry(11, f"{d0:%d.%m.%Y}")
+        self.e_from = entry(6, f0, "Von")
+        self.e_to = entry(6, t0, "Bis")
+        self.e_dur = entry(6, "", "Dauer")
+        tk.Label(tf, text="h", font=Picker.FONT, bg="#ffffff").pack(side="left", padx=(6, 0))
+        self._sync("dur")
+        for e in (self.e_from, self.e_to):
+            e.bind("<KeyRelease>", lambda ev: self._sync("dur"), add="+")
+        self.e_dur.bind("<KeyRelease>", lambda ev: self._sync("to"), add="+")
+        self.e_date.bind("<KeyRelease>", lambda ev: self.validate(), add="+")
+
+        # --- Einsatzort
+        lab(3, "Einsatzort")
+        lf = tk.Frame(box, bg="#ffffff")
+        lf.grid(row=3, column=1, sticky="w", pady=6)
+        self.loc = self.raw.get("work_location") or b.get("work_location", "remote")
+        self.loc_btns = {}
+        for val, text in LOCATIONS:
+            bt = tk.Label(lf, text=f"  {text}  ", font=Picker.FONT_SMALL, padx=10, pady=5,
+                          cursor="hand2")
+            bt.pack(side="left", padx=(0, 6))
+            bt.bind("<Button-1>", lambda ev, v=val: self._set_loc(v))
+            self.loc_btns[val] = bt
+        self._set_loc(self.loc)
+
+        # --- Bemerkung
+        lab(4, "Bemerkung")
+        self.e_note = tk.Entry(box, font=Picker.FONT, relief="flat", highlightthickness=1,
+                               highlightbackground="#cfd5cf", highlightcolor=Picker.ACCENT)
+        self.e_note.insert(0, bk["note"] if bk else "")
+        self.e_note.grid(row=4, column=1, sticky="ew", padx=(0, 14), pady=(6, 12), ipady=5)
+
+        self.msg = tk.Label(w, text="", font=Picker.FONT_SMALL, bg=self.BG, anchor="w",
+                            justify="left", wraplength=760)
+        self.msg.pack(fill="x", pady=(8, 0), **pad)
+
+        bar = tk.Frame(w, bg=self.BG)
+        bar.pack(fill="x", pady=(10, 18), **pad)
+        self.btn_save = tk.Label(bar, text="  ✔  Speichern  ", font=Picker.FONT, padx=14, pady=7,
+                                 bg=Picker.ACCENT, fg="#ffffff", cursor="hand2")
+        self.btn_save.pack(side="right")
+        self.btn_save.bind("<Button-1>", lambda ev: self.save())
+        cancel = tk.Label(bar, text="  Abbrechen  ", font=Picker.FONT, padx=14, pady=7,
+                          bg="#e4e8e4", fg="#3b443b", cursor="hand2")
+        cancel.pack(side="right", padx=(0, 10))
+        cancel.bind("<Button-1>", lambda ev: self.close())
+        tk.Label(bar, text="Enter = speichern   ·   Esc = abbrechen", font=Picker.FONT_SMALL,
+                 fg="#8a948a", bg=self.BG).pack(side="left")
+
+        self.validate()
+        w.update_idletasks()
+        ow = overview.win
+        x = ow.winfo_rootx() + max(0, (ow.winfo_width() - w.winfo_reqwidth()) // 2)
+        y = ow.winfo_rooty() + max(0, (ow.winfo_height() - w.winfo_reqheight()) // 3)
+        w.geometry(f"+{x}+{y}")
+        bring_to_front(w)
+        try:
+            w.grab_set()                         # Übersicht dahinter ist solange gesperrt
+        except Exception:
+            pass
+        (self.e_note if bk else self.e_from).focus_set()
+
+    # ---------- Auswahllisten
+    def _project_choices(self):
+        """Eingeblendete Projekte; das Projekt der Buchung immer mit dabei (auch wenn
+        ausgeblendet oder nicht mehr in projects.json)."""
+        out = []
+        cur = str(self.raw.get("project_id") or "")
+        for p in self.app.projects:
+            if not p.get("hidden") or str(p["id"]) == cur:
+                code, desc = split_name(p.get("label") or p["name"])
+                out.append((f"{code}  ·  {desc}" if code else desc, p))
+        if cur and not any(str(p["id"]) == cur for _, p in out):
+            name = self.raw.get("project", cur)
+            out.insert(0, (name, {"id": cur, "name": name, "tasks": [
+                {"id": self.raw.get("project_task_id", ""), "name": self.raw.get("task", "")}]}))
+        return out
+
+    def project(self):
+        return self.projects[self.cb_proj.current()][1]
+
+    def _fill_tasks(self, prefer_id):
+        p = self.project()
+        cur_p = str(self.raw.get("project_id") or "")
+        cur_t = str(self.raw.get("project_task_id") or "")
+        self.tasks = [t for t in p.get("tasks", [])
+                      if not t.get("hidden") or (str(p["id"]) == cur_p and str(t["id"]) == cur_t)]
+        if not self.tasks:
+            self.tasks = list(p.get("tasks", []))
+        self.cb_task.configure(values=[App.task_label(t) for t in self.tasks])
+        i = next((n for n, t in enumerate(self.tasks) if str(t["id"]) == str(prefer_id)), 0)
+        if self.tasks:
+            self.cb_task.current(i)
+
+    def task(self):
+        i = self.cb_task.current()
+        return self.tasks[i] if 0 <= i < len(self.tasks) else None
+
+    def _set_loc(self, val):
+        self.loc = val
+        for v, bt in self.loc_btns.items():
+            on = v == val
+            bt.configure(bg=Picker.ACCENT if on else "#e4e8e4", fg="#ffffff" if on else "#3b443b")
+
+    # ---------- Zeiten
+    def _set(self, entry, text):
+        if entry.get() != text:
+            entry.delete(0, "end")
+            entry.insert(0, text)
+
+    def _sync(self, target):
+        """target 'dur': Dauer aus Von/Bis; target 'to': Bis aus Von + Dauer."""
+        self.ov.touch()
+        try:
+            f = hm_to_min(self.e_from.get())
+            if target == "dur":
+                t = hm_to_min(self.e_to.get(), end=True)
+                if t > f:
+                    self._set(self.e_dur, f"{(t - f) / 60:.2f}".replace(".", ","))
+            else:
+                t = f + round(parse_hours(self.e_dur.get()) * 60)
+                if t <= 1440:
+                    self._set(self.e_to, min_to_hm(t))
+        except (ValueError, IndexError):
+            pass
+        self.validate()
+
+    def collect(self):
+        """Eingaben prüfen -> (fehler, hinweis, werte)."""
+        try:
+            d = parse_date(self.e_date.get())
+        except ValueError:
+            return "Datum als TT.MM.JJJJ eingeben.", None, None
+        try:
+            f = hm_to_min(self.e_from.get())
+            t = hm_to_min(self.e_to.get(), end=True)
+        except ValueError:
+            return "Zeiten als HH:MM eingeben (z. B. 08:15).", None, None
+        if t <= f:
+            return "„Bis“ muss nach „Von“ liegen (Buchungen über Mitternacht bitte aufteilen).", None, None
+        try:
+            if abs(parse_hours(self.e_dur.get()) * 60 - (t - f)) > 1:
+                return "Dauer passt nicht zu Von/Bis.", None, None
+        except ValueError:
+            return "Dauer als Stunden eingeben (z. B. 1,25 oder 1:15).", None, None
+        if not self.task():
+            return "Bitte einen Vorgang wählen.", None, None
+        warn = None
+        others = [x for x in load_bookings()[0] if x["date"] == d
+                  and not (self.bk and x["raw"] == self.bk["raw"])]
+        for x in others:
+            xf, xt = hm_to_min(x["from"]), hm_to_min(x["to"], end=True)
+            if f < xt and xf < t:
+                warn = (f"Überschneidet sich mit {x['from']}–{x['to']} "
+                        f"({split_name(x['project'])[0] or x['project']} · {x['task']}).")
+                break
+        return None, warn, {"date": d, "from": f, "to": t}
+
+    def validate(self):
+        if not hasattr(self, "msg"):             # Dialog wird noch aufgebaut
+            return None
+        err, warn, _ = self.collect()
+        if err:
+            self.msg.configure(text=f"⚠  {err}", fg="#c62828", bg=self.BG)
+            self.btn_save.configure(bg="#a5b3a5", cursor="arrow")
+        else:
+            self.msg.configure(text=f"⚠  {warn}" if warn else "", fg="#8a5a00",
+                               bg="#fff3c4" if warn else self.BG)
+            self.btn_save.configure(bg=Picker.ACCENT, cursor="hand2")
+        return err
+
+    # ---------- Speichern
+    def save(self):
+        from tkinter import messagebox
+        err, _, v = self.collect()
+        if err:
+            self.validate()
+            return
+        p, t = self.project(), self.task()
+        b = self.app.cfg["booking"]
+        same = (str(p["id"]) == str(self.raw.get("project_id"))
+                and str(t["id"]) == str(self.raw.get("project_task_id")))
+        act = (self.raw.get("activity_id") if same and self.raw.get("activity_id")
+               else str(t.get("default_activity") or b.get("activity_id", "")))
+        mins = v["to"] - v["from"]
+        row = {"date": v["date"].isoformat(),
+               "from": f"{min_to_hm(v['from'])}:00",
+               "to": "23:59:59" if v["to"] >= 1440 else f"{min_to_hm(v['to'])}:00",
+               "duration_h": f"{mins / 60:.2f}".replace(".", ","),
+               "project": p.get("label") or p["name"],
+               "task": t.get("label") or t["name"],
+               "note": self.e_note.get().strip(),
+               "project_id": p["id"], "project_task_id": t["id"], "activity_id": act,
+               "billable": self.raw.get("billable") or ("ja" if b.get("billable", True) else "nein"),
+               "work_location": self.loc}
+        try:
+            save_booking(row, self.bk)
+        except (OSError, LookupError) as e:
+            messagebox.showerror("Speichern nicht möglich",
+                                 f"{e}\n\nIst buchungen.csv gerade in Excel geöffnet?", parent=self.win)
+            return
+        log(f"✎ Buchung {'geändert' if self.bk else 'hinzugefügt'}: {row['date']} "
+            f"{row['from'][:5]}–{min_to_hm(v['to'])}  {split_name(row['project'])[0]} / {row['task']}")
+        self.close()
+        self.ov.day = v["date"]
+        self.ov.month = v["date"].replace(day=1)
+        if self.ov.is_open():
+            self.ov.set_view("day")
+
+    def close(self):
+        if self.win is not None:
+            try:
+                self.win.grab_release()
+            except Exception:
+                pass
+            self.win.destroy()
+        self.win = None
+        if self.ov.editor is self:
+            self.ov.editor = None
+        self.ov.touch()
+
+
 class Overview:
     """Übersicht Monat / Heute: Stunden pro Projekt + Kreisgrafik.
     Drehrad schaltet die Ansicht um, Knopf schließt."""
@@ -1102,6 +1451,17 @@ class Overview:
         self.root, self.app = root, app
         self.win = self.body = None
         self.view, self.last_activity = "day", 0.0
+        self.editor = None
+
+    def editing(self):
+        return self.editor is not None and self.editor.win is not None
+
+    def edit(self, bk=None):
+        """Bearbeiten-Dialog öffnen (bk=None: neue Buchung am angezeigten Tag)."""
+        if self.editing():
+            return
+        self.touch()
+        self.editor = BookingEditor(self, bk, self.day)
 
     def is_open(self):
         return self.win is not None
@@ -1129,7 +1489,8 @@ class Overview:
         # Unterleiste zuerst unten verankern, damit sie beim Verkleinern sichtbar bleibt
         today = datetime.now().date()
         self.day, self.month = today, today.replace(day=1)      # beim Öffnen immer heute
-        tk.Label(w, text="Drehen = Tag / Monat   ·   ◀ ▶ = blättern   ·   Drücken = schließen",
+        tk.Label(w, text="Drehen = Tag / Monat   ·   ◀ ▶ = blättern   ·   "
+                         "Zeile anklicken = bearbeiten   ·   Drücken = schließen",
                  font=Picker.FONT_SMALL, fg="#8a948a", bg=self.BG).pack(side="bottom", pady=(2, 14))
         bar = tk.Frame(w, bg=self.BG)
         bar.pack(side="bottom", pady=(6, 4))
@@ -1193,6 +1554,8 @@ class Overview:
         self.touch()
 
     def close(self):
+        if self.editing():
+            self.editor.close()
         if self.win is not None:
             save_geometry(self.win, "overview")
             self.win.destroy()
@@ -1290,6 +1653,8 @@ class Overview:
         if not rows:
             tk.Label(right, text="Keine Buchungen in diesem Zeitraum.", font=Picker.FONT,
                      fg="#8a948a", bg="#ffffff", padx=24, pady=24).pack()
+            if view == "day":
+                self.add_button(right).pack(pady=(0, 20))
             return
         if view == "month":
             self.table(right, ["", "Projekt", "", "Stunden", "Anteil"],
@@ -1325,6 +1690,15 @@ class Overview:
         if self.win is not None:
             self.set_view(self.view)              # Ansicht mit gleichem Tag neu aufbauen
 
+    def add_button(self, parent):
+        import tkinter as tk
+        bt = tk.Label(parent, text="  ＋  Buchung hinzufügen  ", font=Picker.FONT, padx=10, pady=6,
+                      fg=Picker.ACCENT, bg="#e8f5e9", cursor="hand2")
+        bt.bind("<Button-1>", lambda ev: self.edit(None))
+        bt.bind("<Enter>", lambda ev: bt.configure(bg="#c8e6c9"))
+        bt.bind("<Leave>", lambda ev: bt.configure(bg="#e8f5e9"))
+        return bt
+
     def day_table(self, parent, groups, total):
         """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme), darunter die Buchungen."""
         import tkinter as tk
@@ -1355,10 +1729,13 @@ class Overview:
             for n, bk in enumerate(items):
                 bg = stripe if n % 2 == 0 else white
                 vals = ("", f"{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
+                cells = []
                 for c, val in enumerate(vals):
                     lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b",
-                                   anchor="e" if c == 4 else "w", justify="left")   # vertikal mittig
+                                   anchor="e" if c == 4 else "w", justify="left",   # vertikal mittig
+                                   cursor="hand2")
                     lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
+                    cells.append(lab)
                     if c == 3:      # Bemerkung: vollständig, Umbruch passend zur Fensterbreite
                         lab.configure(wraplength=360)
                         notes.append(lab)
@@ -1370,6 +1747,16 @@ class Overview:
                 x.bind("<Enter>", lambda ev: ev.widget.configure(fg="#c62828"))
                 x.bind("<Leave>", lambda ev: ev.widget.configure(fg="#b0b8b0"))
                 x.bind("<Button-1>", lambda ev, bk=bk: self.ask_delete(bk))
+                # ganze Zeile: Hover hervorheben, Klick = bearbeiten
+                orig = {c: c.cget("bg") for c in cells}
+
+                def hover(on, cells=cells, orig=orig):
+                    for c in cells:
+                        c.configure(bg="#e3efe3" if on and orig[c] in (stripe, white) else orig[c])
+                for c in cells:
+                    c.bind("<Enter>", lambda ev, h=hover: h(True))
+                    c.bind("<Leave>", lambda ev, h=hover: h(False))
+                    c.bind("<Button-1>", lambda ev, bk=bk: self.edit(bk))
                 r += 1
         tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=6, sticky="ew",
                                                        padx=10, pady=(8, 0))
@@ -1377,6 +1764,8 @@ class Overview:
             row=r + 1, column=1, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
         tk.Label(parent, text=fmt_h(total), font=bold, bg=white, anchor="e").grid(
             row=r + 1, column=4, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
+        self.add_button(parent).grid(row=r + 2, column=1, columnspan=3, sticky="w",
+                                     padx=8, pady=(2, 14))
         tk.Frame(parent, width=10, bg=white).grid(row=0, column=5, sticky="ns")
         parent.columnconfigure(3, weight=1)
 
@@ -1536,7 +1925,8 @@ class App:
                         raise OSError("Gerät getrennt")
             if self.pulse_job is None and self.cfg.get("idle_pulse", True) and self.is_idle():
                 self.pulse_tick()
-            if self.overview.is_open() and self.overview.idle_for() > self.cfg.get("overview_timeout_s", 60):
+            if (self.overview.is_open() and not self.overview.editing()
+                    and self.overview.idle_for() > self.cfg.get("overview_timeout_s", 60)):
                 self.overview.close()
             if self.picker.is_open() and self.picker.idle_for() > self.cfg.get("picker_timeout_s", 30):
                 log("Popup geschlossen (Zeitüberschreitung)")
@@ -1591,7 +1981,8 @@ class App:
         d = (value - self.wheel_last + 64) % 128 - 64
         self.wheel_last = value
         target = (self.picker if self.picker.is_open()
-                  else self.overview if self.overview.is_open() else None)
+                  else self.overview if self.overview.is_open() and not self.overview.editing()
+                  else None)
         if target is None:
             return
         if self.cfg.get("wheel_invert"):
@@ -1614,6 +2005,8 @@ class App:
     def press(self):
         self.touch.close()                     # reines Info-Popup weicht jeder Bedienung
         # In offenen Fenstern wirkt der Druck sofort.
+        if self.overview.editing():
+            return                             # Bearbeiten läuft per Maus/Tastatur – nicht stören
         if self.overview.is_open():
             return self.overview.close()
         if self.picker.is_open():

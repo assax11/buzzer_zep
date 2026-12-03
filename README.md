@@ -10,7 +10,10 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Erneut drücken:** fortsetzen / beenden und behalten / beenden und löschen –
   Datum, Von, Bis, Einsatzort (Remote / DE – außer Haus) und Bemerkung editierbar
 - **Doppelklick:** Übersicht *Tag* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik;
-  mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern, Buchungen per ✕ löschen
+  mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern
+- **Tagesansicht bearbeiten (Maus):** Zeile anklicken = Buchung bearbeiten (Projekt, Vorgang,
+  Datum, Von/Bis/Dauer – rechnen sich gegenseitig nach –, Einsatzort, Bemerkung);
+  „＋ Buchung hinzufügen“ für Nachträge; ✕ = löschen
 - **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
 - Projekte/Vorgänge per Auge-Symbol aus- und einblenden
 - Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
