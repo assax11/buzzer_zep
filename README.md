@@ -20,6 +20,10 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   markiert übertragene Buchungen in `buchungen.csv` (Spalte `zep`) und zeigt sie mit ✓.
   „Nur als übertragen markieren“ für Buchungen, die schon in ZEP stehen. Kein API-Token nötig;
   beim ersten Mal im Browserfenster bei ZEP anmelden (bleibt gespeichert).
+  Auch Änderungen und Löschungen bereits übertragener Buchungen werden abgeglichen:
+  geänderte Zeilen sind mit ✎ markiert, gelöschte bleiben unsichtbar vorgemerkt; beim Übertrag
+  sucht das Programm den Eintrag im ZEP-Wochenkalender (Datum + Uhrzeit), ändert bzw. löscht ihn
+  und bucht danach neue Einträge. Reihenfolge je Tag: löschen, ändern, neu.
 - **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
 - Projekte/Vorgänge per Auge-Symbol aus- und einblenden
 - Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
