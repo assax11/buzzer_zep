@@ -1299,7 +1299,19 @@ ZEP_FILL_JS = """async (e) => {
   }
   if ([...el('taetigkeit').options].some(o => o.value === e.act)) set(el('taetigkeit'), e.act);
   if ([...el('ort').options].some(o => o.value === e.loc)) set(el('ort'), e.loc);
-  set(el('von'), e.von); set(el('bis'), e.bis); set(el('bemerkung'), e.note);
+  // Zeiten: ZEP rechnet von/bis/Dauer gegenseitig nach (z. B. bei bis 24:00). Darum mit Pausen
+  // setzen, Dauer passend mitgeben und bei Abweichung in anderer Reihenfolge erneut versuchen.
+  const mins = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+  const d = mins(e.bis) - mins(e.von);
+  const dauer = d > 0 ? String(Math.floor(d / 60)).padStart(2, '0') + ':' + String(d % 60).padStart(2, '0') : null;
+  const ok = () => el('von').value === e.von && el('bis').value === e.bis;
+  for (let i = 0; i < 4 && !(i > 0 && ok()); i++) {
+    const order = i % 2 ? ['bis', 'von'] : ['von', 'bis'];
+    for (const k of order) { set(el(k), e[k]); await sleep(200); }
+    if (dauer && el('dauer') && !ok()) { set(el('dauer'), dauer); await sleep(200); }
+    if (!ok()) { set(el('von'), e.von); await sleep(200); set(el('bis'), e.bis); await sleep(200); }
+  }
+  set(el('bemerkung'), e.note);
   await sleep(300);
   return {datum: F().datum.value, von: el('von').value, bis: el('bis').value, pid: el('projektId').value,
           tid: el('vorgangId').value, note: el('bemerkung').value};
@@ -1464,7 +1476,11 @@ class ZepWorker(threading.Thread):
         if not bad and st.get("datum") != e["date"]:
             bad = "datum"
         if bad:
-            return st.get("error") or f"Formular ließ sich nicht korrekt füllen ({bad})."
+            if st.get("error"):
+                return st["error"]
+            got = st.get({"datum": "datum"}.get(bad, bad))
+            return (f"Formular ließ sich nicht korrekt füllen ({bad}: soll "
+                    f"{e['date'] if bad == 'datum' else e[bad]}, ZEP zeigt {got}).")
         self.dialogs.clear()
         self.form.locator("#Speichern").click()
         try:
