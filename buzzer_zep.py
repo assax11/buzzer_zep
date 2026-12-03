@@ -35,8 +35,10 @@ import json
 import math
 import re
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -50,7 +52,8 @@ STATE_FILE = BASE / "state.json"
 LAST_FILE = BASE / "last.json"         # zuletzt gewähltes Projekt/Vorgang (Vorauswahl)
 CSV_FILE = BASE / "buchungen.csv"
 CSV_FIELDS = ["date", "from", "to", "duration_h", "project", "task", "note",
-              "project_id", "project_task_id", "activity_id", "billable", "work_location"]
+              "project_id", "project_task_id", "activity_id", "billable", "work_location", "zep"]
+# zep = Zeitstempel, wann die Buchung an ZEP übertragen wurde (leer = noch offen)
 # Einsatzort = ZEP-Feld "Arbeitsort" (Kürzel wie in ZEP)
 LOCATIONS = [("remote", "Remote"), ("D", "DE – außer Haus")]
 LOCATION_NAMES = {"remote": "remote (erste Tätigkeitsstätte/remote)", "D": "D (Inland außer Haus)"}
@@ -870,6 +873,7 @@ def load_bookings():
                     "hours": hours, "project": r.get("project", ""),
                     "pid": str(r.get("project_id") or r.get("project", "")),
                     "task": r.get("task", ""), "note": r.get("note", ""),
+                    "zep": (r.get("zep") or "").strip(),
                     "idx": idx, "raw": dict(r)})       # Zeile in buchungen.csv (zum Löschen)
     return out, bad
 
@@ -1137,6 +1141,496 @@ class ScrollFrame:
             self.canvas.xview_scroll(n, "units")
 
 
+# =========================================================================== ZEP-Übertrag
+ZEP_URL = "https://www.zep-online.de/zepnatuvion/view/index.php"
+
+
+def zep_profile_dir():
+    """Eigenes Browserprofil für ZEP (Anmeldung bleibt erhalten) – bewusst nicht in OneDrive."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path.home() / ".local" / "share"
+    return base / "buzzer_zep" / "zep-browser"
+
+
+def plan_zep(pending, all_bookings, arrange):
+    """Übertragsplan: je Buchung Datum und Von/Bis (Minuten). arrange = pro Tag lückenlos
+    hintereinander (Dauer bleibt; Start = erste Buchung, vor 06:00 -> 08:00; nach bereits
+    übertragenen Buchungen des Tages). Gibt (plan, fehler) zurück."""
+    by_day = {}
+    for bk in sorted(pending, key=lambda x: (x["date"], x["from"])):
+        by_day.setdefault(bk["date"], []).append(bk)
+    plan, errors = [], []
+    for d, items in sorted(by_day.items()):
+        done_ends = [hm_to_min(x["to"], end=True) for x in all_bookings if x["date"] == d and x["zep"]]
+        cur = None
+        for bk in items:
+            f, t = hm_to_min(bk["from"]), hm_to_min(bk["to"], end=True)
+            if arrange:
+                if cur is None:
+                    cur = f if f >= 360 else 480
+                    if done_ends:
+                        cur = max(cur, max(done_ends))
+                f, t = cur, cur + (t - f)
+                cur = t
+            raw = bk["raw"]
+            if t > 1440:
+                errors.append(f"{d:%d.%m.} – lückenlos angeordnet ginge es über Mitternacht hinaus.")
+            if not raw.get("project_id") or not raw.get("project_task_id"):
+                errors.append(f"{d:%d.%m.} {bk['from']} – Projekt/Vorgang ohne ZEP-ID.")
+            plan.append({"bk": bk, "date": d, "from": f, "to": t})
+    return plan, errors
+
+
+def zep_entry(item, cfg):
+    """Werte für das ZEP-Formular."""
+    raw, d = item["bk"]["raw"], item["date"]
+    return {"date": d.isoformat(), "picker": f"{WEEKDAYS[d.weekday()]}, {d:%d.%m.%Y}",
+            "von": min_to_hm(item["from"]), "bis": min_to_hm(item["to"]),
+            "pid": str(raw.get("project_id")), "tid": str(raw.get("project_task_id")),
+            "act": str(raw.get("activity_id") or cfg["booking"].get("activity_id", "10")),
+            "loc": raw.get("work_location") or "remote", "note": (raw.get("note") or "").strip()}
+
+
+# Füllt den ZEP-Dialog „Projektzeit erfassen“ (läuft im Browser, siehe ZepWorker)
+ZEP_FILL_JS = """async (e) => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const F = () => document.forms.PopupProjektzeitFormMgr;
+  const set = (el, v) => { el.value = v; ['input','change','blur'].forEach(t => el.dispatchEvent(new Event(t, {bubbles: true}))); };
+  const waitFor = async c => { let t = 0; while (t < 8000 && !c()) { await sleep(150); t += 150; } await sleep(300); };
+  const setDate = () => { F().datum.value = e.date; const p = document.getElementById('datum-datepicker-input'); if (p) p.value = e.picker; };
+  setDate();
+  if (F().projektId.value !== e.pid) {
+    if (![...F().projektId.options].some(o => o.value === e.pid)) return {error: 'Projekt ' + e.pid + ' ist in ZEP nicht auswählbar'};
+    F().projektId.value = e.pid; zepFormElement(F().projektId).refreshForm();
+    await waitFor(() => F() && F().projektId.value === e.pid && [...F().vorgangId.options].some(o => o.value === e.tid));
+  }
+  if (F().vorgangId.value !== e.tid) {
+    if (![...F().vorgangId.options].some(o => o.value === e.tid)) return {error: 'Vorgang ' + e.tid + ' ist in ZEP nicht auswählbar'};
+    F().vorgangId.value = e.tid; zepFormElement(F().vorgangId).refreshForm();
+    try { vorgangChanged(); } catch (x) {}
+    await waitFor(() => F() && F().vorgangId.value === e.tid);
+  }
+  const f = F(); setDate();
+  if ([...f.taetigkeit.options].some(o => o.value === e.act)) set(f.taetigkeit, e.act);
+  if ([...f.ort.options].some(o => o.value === e.loc)) set(f.ort, e.loc);
+  set(f.von, e.von); set(f.bis, e.bis); set(f.bemerkung, e.note);
+  await sleep(300); setDate();
+  return {datum: f.datum.value, von: f.von.value, bis: f.bis.value, pid: f.projektId.value,
+          tid: f.vorgangId.value, note: f.bemerkung.value};
+}"""
+
+ZEP_ERROR_JS = """() => {
+  const f = document.forms.PopupProjektzeitFormMgr; const dlg = f && (f.closest('[role=dialog], .modal') || f);
+  if (!dlg) return '';
+  const t = [...dlg.querySelectorAll('.error, .alert, .invalid-feedback, .text-danger, [class*=error], [class*=fehler]')]
+    .map(x => x.innerText.trim()).filter(Boolean);
+  return [...new Set(t)].join(' | ').slice(0, 400);
+}"""
+
+
+class ZepWorker(threading.Thread):
+    """Bucht die Einträge über die ZEP-Weboberfläche in einem eigenen Browserfenster
+    (Playwright). Meldet Fortschritt über eine Queue; Änderungen an der CSV macht der Dialog."""
+
+    def __init__(self, entries, cfg, q, stop):
+        super().__init__(daemon=True)
+        self.entries, self.cfg, self.q, self.stop = entries, cfg, q, stop
+
+    def run(self):
+        try:
+            from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+        except ImportError:
+            pip = "pip install playwright"
+            self.q.put(("fatal", "Für den ZEP-Übertrag fehlt das Paket „playwright“.\n"
+                                 f"Installieren mit:  {Path(sys.executable).name} -m {pip}"))
+            return
+        channel = self.cfg.get("zep_browser") or ("msedge" if sys.platform == "win32" else "chrome")
+        try:
+            with sync_playwright() as pw:
+                prof = zep_profile_dir()
+                prof.mkdir(parents=True, exist_ok=True)
+                ctx = pw.chromium.launch_persistent_context(
+                    str(prof), channel=channel or None, headless=False, viewport=None,
+                    args=["--start-maximized"])
+                try:
+                    self.book_all(ctx, PWTimeout)
+                finally:
+                    ctx.close()
+        except Exception as e:                   # Browser nicht startbar usw.
+            self.q.put(("fatal", f"Browser konnte nicht gesteuert werden: {e}"))
+
+    def book_all(self, ctx, PWTimeout):
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        dialogs = []
+
+        def on_dialog(d):                        # z. B. „Überschneidung – überschreiben?“: nie bestätigen
+            dialogs.append(d.message)
+            d.dismiss()
+        page.on("dialog", on_dialog)
+        self.q.put(("status", "ZEP wird geöffnet …"))
+        page.goto(self.cfg.get("zep_url") or ZEP_URL)
+        btn = page.get_by_role("button", name="Projektzeit erfassen")
+        deadline, told = time.monotonic() + 300, False
+        while True:                              # warten, bis ZEP da ist (ggf. Anmeldung)
+            if self.stop.is_set():
+                return self.q.put(("done", "abgebrochen"))
+            try:
+                btn.wait_for(state="visible", timeout=2000)
+                break
+            except PWTimeout:
+                if "login" in page.url and not told:
+                    self.q.put(("status", "Bitte im Browserfenster bei ZEP anmelden …"))
+                    told = True
+                if time.monotonic() > deadline:
+                    return self.q.put(("fatal", "ZEP nicht erreichbar oder Anmeldung nicht abgeschlossen."))
+        form = page.locator('form[name="PopupProjektzeitFormMgr"]')
+        for i, e in enumerate(self.entries):
+            if self.stop.is_set():
+                return self.q.put(("done", "gestoppt"))
+            self.q.put(("busy", i))
+            btn.click()
+            form.wait_for(state="visible", timeout=15000)
+            page.wait_for_timeout(500)
+            st = page.evaluate(ZEP_FILL_JS, e)
+            bad = st.get("error") or next((k for k in ("von", "bis", "pid", "tid", "note")
+                                           if str(st.get(k)) != str(e[k])), None)
+            if not bad and st.get("datum") != e["date"]:
+                bad = "datum"
+            if bad:
+                self.cancel(form)
+                return self.q.put(("fail", i, st.get("error") or f"Formular ließ sich nicht korrekt füllen ({bad})."))
+            dialogs.clear()
+            form.locator("#Speichern").click()
+            try:
+                form.wait_for(state="hidden", timeout=12000)
+            except PWTimeout:
+                msg = page.evaluate(ZEP_ERROR_JS) or "; ".join(dialogs) or "ZEP hat den Eintrag nicht übernommen."
+                self.cancel(form)
+                return self.q.put(("fail", i, msg))
+            if dialogs:
+                return self.q.put(("fail", i, "; ".join(dialogs)))
+            self.q.put(("ok", i))
+            page.wait_for_timeout(700)
+        self.q.put(("done", "fertig"))
+
+    @staticmethod
+    def cancel(form):
+        try:
+            form.locator("#Abbrechen").click(timeout=3000)
+        except Exception:
+            pass
+
+
+class ZepDialog:
+    """„An ZEP übertragen“: Zeitraum wählen, Vorschau, übertragen oder nur markieren."""
+
+    BG = "#f6f7f6"
+
+    def __init__(self, overview):
+        import tkinter as tk
+        self.ov, self.app, self.root = overview, overview.app, overview.root
+        self.running, self.worker, self.rows = False, None, {}
+        self.q, self.stop_evt = queue.Queue(), threading.Event()
+        pend = [x for x in load_bookings()[0] if not x["zep"]]
+        today = datetime.now().date()
+        d0 = min((x["date"] for x in pend), default=today)
+        d1 = max((x["date"] for x in pend), default=today)
+
+        w = tk.Toplevel(overview.win, bg=self.BG)
+        self.win = w
+        w.title("timeBuzzer – An ZEP übertragen")
+        w.transient(overview.win)
+        w.attributes("-topmost", True)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        w.bind("<Escape>", lambda ev: self.close())
+        w.bind("<Key>", lambda ev: overview.touch(), add="+")
+        pad = dict(padx=22)
+        tk.Label(w, text="An ZEP übertragen", font=Picker.FONT_TITLE, bg=self.BG, anchor="w").pack(
+            fill="x", pady=(18, 8), **pad)
+
+        top = tk.Frame(w, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
+        top.pack(fill="x", **pad)
+
+        def entry(label, value):
+            tk.Label(top, text=label, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").pack(
+                side="left", padx=(14, 6), pady=12)
+            e = tk.Entry(top, font=Picker.FONT, width=11, relief="flat", justify="center",
+                         highlightthickness=1, highlightbackground="#cfd5cf",
+                         highlightcolor=Picker.ACCENT)
+            e.insert(0, value)
+            e.pack(side="left", ipady=5, pady=12)
+            e.bind("<KeyRelease>", lambda ev: self.refresh())
+            return e
+        self.e_from = entry("Von", f"{d0:%d.%m.%Y}")
+        self.e_to = entry("Bis", f"{d1:%d.%m.%Y}")
+        self.arrange = bool(self.app.cfg.get("zep_arrange", True))
+        self.cb = tk.Label(top, font=Picker.FONT_SMALL, bg="#ffffff", cursor="hand2", padx=14)
+        self.cb.pack(side="left", padx=(18, 0))
+        self.cb.bind("<Button-1>", lambda ev: self.toggle_arrange())
+        self.toggle_arrange(redraw=False)
+
+        self.scroll = ScrollFrame(w)
+        self.scroll.outer.pack(fill="both", expand=True, pady=(10, 0), **pad)
+        attach_scroll(w, self.scroll.yscroll, self.scroll.xscroll, wheel_factor=3)
+
+        self.msg = tk.Label(w, text="", font=Picker.FONT_SMALL, bg=self.BG, anchor="w",
+                            justify="left", wraplength=820)
+        self.msg.pack(fill="x", pady=(8, 0), **pad)
+        bar = tk.Frame(w, bg=self.BG)
+        bar.pack(fill="x", pady=(10, 18), **pad)
+
+        def button(text, cmd, primary=False):
+            b = tk.Label(bar, text=f"  {text}  ", font=Picker.FONT, padx=12, pady=7, cursor="hand2",
+                         bg=Picker.ACCENT if primary else "#e4e8e4",
+                         fg="#ffffff" if primary else "#3b443b")
+            b.pack(side="right", padx=(10, 0))
+            b.bind("<Button-1>", lambda ev: cmd())
+            return b
+        self.b_go = button("▶  Übertragen", self.start, primary=True)
+        self.b_mark = button("Nur als übertragen markieren", self.mark_only)
+        self.b_close = button("Schließen", self.close)
+
+        w.geometry("980x640")
+        restore_geometry(w, "zep_dialog")
+        bring_to_front(w)
+        try:
+            w.grab_set()
+        except Exception:
+            pass
+        self.refresh()
+
+    # ---------- Vorschau
+    def toggle_arrange(self, redraw=True):
+        if redraw:
+            if self.running:
+                return
+            self.arrange = not self.arrange
+        self.cb.configure(text=("☑" if self.arrange else "☐") + "  pro Tag lückenlos anordnen (Dauer bleibt)",
+                          fg="#1b1b1b")
+        if redraw:
+            self.refresh()
+
+    def range(self):
+        return parse_date(self.e_from.get()), parse_date(self.e_to.get())
+
+    def compute(self):
+        allb = load_bookings()[0]
+        d0, d1 = self.range()
+        pend = [x for x in allb if not x["zep"] and d0 <= x["date"] <= d1]
+        return plan_zep(pend, allb, self.arrange)
+
+    def refresh(self):
+        import tkinter as tk
+        if self.running:
+            return
+        self.ov.touch()
+        inner = self.scroll.inner
+        for c in inner.winfo_children():
+            c.destroy()
+        self.rows = {}
+        try:
+            d0, d1 = self.range()
+            if d1 < d0:
+                raise ValueError
+            self.plan, errors = self.compute()
+        except ValueError:
+            self.plan, errors = [], []
+            self.say("⚠  Datum als TT.MM.JJJJ eingeben (Von ≤ Bis).", "#c62828")
+            self.enable(False)
+            return
+        if not self.plan:
+            tk.Label(inner, text="Keine offenen Buchungen in diesem Zeitraum.", font=Picker.FONT,
+                     fg="#8a948a", bg="#ffffff", padx=24, pady=24).pack()
+            self.say("", None)
+            self.enable(False)
+            return
+        r, day = 0, None
+        for i, it in enumerate(self.plan):
+            if it["date"] != day:
+                day = it["date"]
+                hrs = sum((x["to"] - x["from"]) / 60 for x in self.plan if x["date"] == day)
+                tk.Label(inner, text=f"{WEEKDAYS[day.weekday()]} {day:%d.%m.%Y}", font=(Picker.FONT[0], 14, "bold"),
+                         bg="#ffffff", anchor="w").grid(row=r, column=0, columnspan=4, sticky="w",
+                                                        padx=12, pady=(10, 2))
+                tk.Label(inner, text=fmt_h(hrs), font=(Picker.FONT[0], 14, "bold"), bg="#ffffff",
+                         anchor="e").grid(row=r, column=4, sticky="e", padx=12, pady=(10, 2))
+                r += 1
+            bk = it["bk"]
+            moved = (min_to_hm(it["from"]), min_to_hm(it["to"])) != (bk["from"], bk["to"])
+            vals = ["", f"{min_to_hm(it['from'])}–{min_to_hm(it['to'])}",
+                    f"{split_name(bk['project'])[0]}  ·  {bk['task']}", bk["note"] or "⚠ ohne Bemerkung",
+                    fmt_h((it["to"] - it["from"]) / 60)]
+            labs = []
+            for c, v in enumerate(vals):
+                lab = tk.Label(inner, text=v, font=Picker.FONT_SMALL, bg="#ffffff", anchor="w",
+                               fg="#8a5a00" if c == 3 and not bk["note"] else "#1b1b1b")
+                lab.grid(row=r, column=c, sticky="w" if c < 4 else "e", padx=(12 if c == 0 else 6, 12), pady=2)
+                labs.append(lab)
+            if moved:
+                labs[1].configure(fg="#1565c0")
+            self.rows[i] = labs[0]
+            r += 1
+        inner.columnconfigure(3, weight=1)
+        total = sum((x["to"] - x["from"]) / 60 for x in self.plan)
+        days = len({x["date"] for x in self.plan})
+        info = f"{len(self.plan)} Buchungen an {days} Tag{'en' if days != 1 else ''}, zusammen {fmt_h(total)}."
+        if self.arrange and any(min_to_hm(x["from"]) != x["bk"]["from"] for x in self.plan):
+            info += "  Blau = Uhrzeit wird durch das Anordnen verschoben."
+        if errors:
+            self.say("⚠  " + "  ".join(sorted(set(errors))), "#c62828")
+            self.enable(False)
+        else:
+            self.say(info, "#5f6b5f")
+            self.enable(True)
+
+    def say(self, text, color):
+        self.msg.configure(text=text, fg=color or "#5f6b5f")
+
+    def enable(self, on):
+        for b, prim in ((self.b_go, True), (self.b_mark, False)):
+            b.configure(cursor="hand2" if on else "arrow",
+                        bg=(Picker.ACCENT if prim else "#e4e8e4") if on else "#d5dbd5",
+                        fg=("#ffffff" if prim else "#3b443b") if on else "#9aa39a")
+        self.enabled = on
+
+    # ---------- Aktionen
+    def mark_row(self, i, ok):
+        lab = self.rows.get(i)
+        if lab:
+            lab.configure(text="✓" if ok else ("…" if ok is None else "✕"),
+                          fg=Picker.ACCENT if ok else ("#5f6b5f" if ok is None else "#c62828"))
+
+    def apply(self, it):
+        """Gebuchte Zeile in der CSV als übertragen markieren (und ggf. Uhrzeiten übernehmen)."""
+        rows = read_csv()
+        i = find_booking(rows, it["bk"])
+        row = rows[i]
+        row["from"] = f"{min_to_hm(it['from'])}:00"
+        row["to"] = "23:59:59" if it["to"] >= 1440 else f"{min_to_hm(it['to'])}:00"
+        row["duration_h"] = f"{(it['to'] - it['from']) / 60:.2f}".replace(".", ",")
+        row["zep"] = datetime.now().isoformat(timespec="seconds")
+        write_csv(rows)
+
+    def mark_only(self):
+        from tkinter import messagebox
+        if self.running or not self.enabled:
+            return
+        if not messagebox.askyesno(
+                "Als übertragen markieren",
+                f"{len(self.plan)} Buchungen als „an ZEP übertragen“ markieren, ohne sie zu buchen?\n\n"
+                "Nur verwenden, wenn sie bereits in ZEP stehen."
+                + ("\nDie Uhrzeiten werden wie angezeigt übernommen." if self.arrange else ""),
+                icon="question", default="no", parent=self.win):
+            return
+        try:
+            for it in self.plan:
+                self.apply(it)
+        except (OSError, LookupError) as e:
+            messagebox.showerror("Nicht möglich", f"{e}\n\nIst buchungen.csv gerade in Excel geöffnet?",
+                                 parent=self.win)
+            return
+        log(f"✓ {len(self.plan)} Buchungen als an ZEP übertragen markiert")
+        self.refresh()
+        self.ov.set_view(self.ov.view)
+
+    def start(self):
+        from tkinter import messagebox
+        if self.running or not self.enabled:
+            return
+        if not messagebox.askyesno(
+                "An ZEP übertragen",
+                f"{len(self.plan)} Buchungen jetzt in ZEP buchen?\n\n"
+                "Dazu öffnet sich ein eigenes Browserfenster. Beim ersten Mal bitte dort bei ZEP "
+                "anmelden. Das Fenster während des Übertrags nicht bedienen.",
+                icon="question", default="yes", parent=self.win):
+            return
+        self.running = True
+        self.stop_evt.clear()
+        self.done_n = 0
+        self.enable(False)
+        self.b_close.configure(text="  ■  Stoppen  ")
+        self.entries = [zep_entry(it, self.app.cfg) for it in self.plan]
+        self.worker = ZepWorker(self.entries, self.app.cfg, self.q, self.stop_evt)
+        self.worker.start()
+        log(f"⇪ ZEP-Übertrag gestartet: {len(self.entries)} Buchungen")
+        self.root.after(200, self.poll)
+
+    def poll(self):
+        try:
+            while True:
+                m = self.q.get_nowait()
+                kind = m[0]
+                if kind == "status":
+                    self.say(m[1], "#1565c0")
+                elif kind == "busy":
+                    self.mark_row(m[1], None)
+                    it = self.plan[m[1]]
+                    self.say(f"Buche {m[1] + 1}/{len(self.plan)}: {it['date']:%d.%m.} "
+                             f"{min_to_hm(it['from'])}–{min_to_hm(it['to'])} …", "#1565c0")
+                elif kind == "ok":
+                    try:
+                        self.apply(self.plan[m[1]])
+                    except (OSError, LookupError) as e:
+                        self.finish(f"⚠  In ZEP gebucht, aber buchungen.csv nicht aktualisierbar ({e}). "
+                                    "Bitte die Datei schließen und diese Buchung danach als übertragen markieren.",
+                                    "#c62828")
+                        self.stop_evt.set()
+                        return
+                    self.done_n += 1
+                    self.mark_row(m[1], True)
+                elif kind == "fail":
+                    self.mark_row(m[1], False)
+                    it = self.plan[m[1]]
+                    self.finish(f"⚠  Abgebrochen bei {it['date']:%d.%m.} {min_to_hm(it['from'])}: {m[2]}  "
+                                f"({self.done_n} von {len(self.plan)} übertragen)", "#c62828")
+                    return
+                elif kind == "fatal":
+                    self.finish("⚠  " + m[1], "#c62828")
+                    return
+                elif kind == "done":
+                    word = "Fertig" if m[1] == "fertig" else "Gestoppt"
+                    self.finish(f"✓  {word}: {self.done_n} von {len(self.plan)} Buchungen an ZEP übertragen.",
+                                Picker.ACCENT if m[1] == "fertig" else "#8a5a00")
+                    return
+        except queue.Empty:
+            pass
+        self.ov.touch()
+        self.root.after(200, self.poll)
+
+    def finish(self, text, color):
+        self.running = False
+        log(f"⇪ ZEP-Übertrag beendet: {self.done_n} von {len(self.plan)} übertragen")
+        if self.win is None:
+            return
+        self.b_close.configure(text="  Schließen  ")
+        if self.ov.is_open():
+            self.ov.set_view(self.ov.view)
+        keep = text
+        self.refresh()                       # zeigt die noch offenen Buchungen
+        self.say(keep, color)
+
+    def close(self):
+        if self.running:                     # erst nach dem aktuellen Eintrag anhalten
+            self.stop_evt.set()
+            self.say("Wird nach dem aktuellen Eintrag gestoppt …", "#8a5a00")
+            return
+        if self.win is not None:
+            save_geometry(self.win, "zep_dialog")
+            try:
+                self.win.grab_release()
+            except Exception:
+                pass
+            self.win.destroy()
+        self.win = None
+        if self.ov.zepdlg is self:
+            self.ov.zepdlg = None
+        self.ov.touch()
+
+
 class BookingEditor:
     """Dialog zum Bearbeiten (bk gesetzt) oder Hinzufügen einer Buchung – Maus/Tastatur.
     Von/Bis ändern -> Dauer rechnet mit; Dauer ändern -> Bis rechnet mit."""
@@ -1253,6 +1747,11 @@ class BookingEditor:
         self.msg = tk.Label(w, text="", font=Picker.FONT_SMALL, bg=self.BG, anchor="w",
                             justify="left", wraplength=760)
         self.msg.pack(fill="x", pady=(8, 0), **pad)
+        if bk and bk.get("zep"):
+            tk.Label(w, text="✓  Bereits an ZEP übertragen – Änderungen hier gelten nur lokal, "
+                             "in ZEP bitte ebenfalls anpassen.", font=Picker.FONT_SMALL, fg="#1565c0",
+                     bg="#e3f2fd", anchor="w", justify="left", wraplength=760, padx=10, pady=6).pack(
+                fill="x", pady=(8, 0), **pad)
 
         bar = tk.Frame(w, bg=self.BG)
         bar.pack(fill="x", pady=(10, 18), **pad)
@@ -1451,10 +1950,18 @@ class Overview:
         self.root, self.app = root, app
         self.win = self.body = None
         self.view, self.last_activity = "day", 0.0
-        self.editor = None
+        self.editor = self.zepdlg = None
 
     def editing(self):
-        return self.editor is not None and self.editor.win is not None
+        """Ein Dialog (Bearbeiten oder ZEP-Übertrag) ist offen -> Knopf/Drehrad/Timeout ruhen."""
+        return ((self.editor is not None and self.editor.win is not None)
+                or (self.zepdlg is not None and self.zepdlg.win is not None))
+
+    def open_zep(self):
+        if self.editing():
+            return
+        self.touch()
+        self.zepdlg = ZepDialog(self)
 
     def edit(self, bk=None):
         """Bearbeiten-Dialog öffnen (bk=None: neue Buchung am angezeigten Tag)."""
@@ -1509,6 +2016,10 @@ class Overview:
             lab.bind("<Button-1>", lambda ev, v=v: self.set_view(v))
             self.pills[v] = lab
         self.arrows[+1] = arrow("▶", +1)
+        self.zep_btn = tk.Label(bar, font=Picker.FONT_SMALL, padx=12, pady=8, cursor="hand2",
+                                bg="#e3f2fd", fg="#1565c0")
+        self.zep_btn.pack(side="left", padx=(28, 4))
+        self.zep_btn.bind("<Button-1>", lambda ev: self.open_zep())
         w.bind("<Left>", lambda ev: self.shift(-1))
         w.bind("<Right>", lambda ev: self.shift(+1))
         self.body = tk.Frame(w, bg=self.BG)
@@ -1554,7 +2065,11 @@ class Overview:
         self.touch()
 
     def close(self):
-        if self.editing():
+        if self.zepdlg is not None and self.zepdlg.running:
+            return                                      # Übertrag läuft – Übersicht bleibt offen
+        if self.zepdlg is not None and self.zepdlg.win is not None:
+            self.zepdlg.close()
+        if self.editor is not None and self.editor.win is not None:
             self.editor.close()
         if self.win is not None:
             save_geometry(self.win, "overview")
@@ -1591,6 +2106,8 @@ class Overview:
         for child in self.body.winfo_children():
             child.destroy()
 
+        n_open = sum(1 for x in allb if not x["zep"])
+        self.zep_btn.configure(text=f"⇪  An ZEP  ({n_open} offen)" if n_open else "⇪  An ZEP  ✓")
         for delta, lab in self.arrows.items():          # Pfeile an den Grenzen ausgrauen
             ok = self.target(delta) is not None
             lab.configure(fg="#3b443b" if ok else "#c4cac4", cursor="hand2" if ok else "arrow")
@@ -1687,7 +2204,9 @@ class Overview:
             self.mark_row(row, True)
             self.win.update_idletasks()
         ok = messagebox.askyesno("Buchung löschen",
-                                 "Wollen Sie den markierten Eintrag wirklich löschen?",
+                                 "Wollen Sie den markierten Eintrag wirklich löschen?"
+                                 + ("\n\nEr ist bereits an ZEP übertragen – dort bitte ebenfalls löschen."
+                                    if bk.get("zep") else ""),
                                  icon="warning", default="no", parent=self.win)
         if not ok:
             if row and self.win is not None:
@@ -1742,7 +2261,8 @@ class Overview:
             r += 1
             for n, bk in enumerate(items):
                 bg = stripe if n % 2 == 0 else white
-                vals = ("", f"{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
+                vals = ("", f"{'✓ ' if bk['zep'] else ''}{bk['from']}–{bk['to']}", bk["task"], bk["note"],
+                        fmt_h(bk["hours"]))
                 cells = []
                 for c, val in enumerate(vals):
                     lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b",
@@ -1750,6 +2270,8 @@ class Overview:
                                    cursor="hand2")
                     lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
                     cells.append(lab)
+                    if c == 1 and bk["zep"]:
+                        lab.configure(fg=Picker.ACCENT)      # ✓ = bereits an ZEP übertragen
                     if c == 3:      # Bemerkung: vollständig, Umbruch passend zur Fensterbreite
                         lab.configure(wraplength=360)
                         notes.append(lab)

@@ -1,2 +1,3 @@
 mido>=1.3
 python-rtmidi>=1.5   # Windows: fertige Pakete nur bis Python 3.12
+playwright>=1.40   # optional: nur für „An ZEP übertragen“

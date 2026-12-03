@@ -14,6 +14,12 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Tagesansicht bearbeiten (Maus):** Zeile anklicken = Buchung bearbeiten (Projekt, Vorgang,
   Datum, Von/Bis/Dauer – rechnen sich gegenseitig nach –, Einsatzort, Bemerkung);
   „＋ Buchung hinzufügen“ für Nachträge; ✕ = löschen
+- **An ZEP übertragen (Übersicht, „⇪ An ZEP“):** Zeitraum wählen (vorbelegt mit erstem bis letztem
+  offenen Tag), Vorschau, optional pro Tag lückenlos anordnen (Dauer bleibt). Das Programm bucht
+  über die ZEP-Weboberfläche in einem eigenen Browserfenster (Edge unter Windows, Chrome auf dem Mac),
+  markiert übertragene Buchungen in `buchungen.csv` (Spalte `zep`) und zeigt sie mit ✓.
+  „Nur als übertragen markieren“ für Buchungen, die schon in ZEP stehen. Kein API-Token nötig;
+  beim ersten Mal im Browserfenster bei ZEP anmelden (bleibt gespeichert).
 - **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
 - Projekte/Vorgänge per Auge-Symbol aus- und einblenden
 - Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
@@ -34,6 +40,9 @@ cp projects.example.json projects.json            # eigene Projekte eintragen
 .venv/bin/python buzzer_zep.py --learn            # Knopf anlernen (Hersteller-App vorher beenden)
 .venv/bin/python buzzer_zep.py
 ```
+
+Für den ZEP-Übertrag zusätzlich `pip install playwright` (nutzt den installierten Edge/Chrome,
+kein Browser-Download nötig).
 
 Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
 

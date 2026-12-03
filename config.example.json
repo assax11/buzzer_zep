@@ -27,5 +27,8 @@
     "default_note": "",
     "show_summary": true,
     "work_location": "remote"
-  }
+  },
+  "zep_url": "https://www.zep-online.de/zepnatuvion/view/index.php",
+  "zep_browser": "msedge",
+  "zep_arrange": true
 }
