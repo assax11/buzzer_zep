@@ -1408,7 +1408,11 @@ class ZepWorker(threading.Thread):
         return err or self.fill_and_save(e)
 
     def delete(self, e):
-        err = self.open_existing(e["ref"])
+        """Eintrag öffnen, „Projektzeit löschen“, ZEP-Rückfrage prüfen und bestätigen.
+        ZEP fragt mit eigenem Popup (.zep-confirmpopup, Knopf „Löschen“); ein normales
+        Browser-Bestätigungsfenster wird zur Sicherheit ebenfalls behandelt."""
+        ref = e["ref"]
+        err = self.open_existing(ref)
         if err:
             return err
         link = self.page.locator("a", has_text="Projektzeit löschen")
@@ -1416,19 +1420,42 @@ class ZepWorker(threading.Thread):
             return "In ZEP gibt es für diesen Eintrag keinen Löschen-Link (evtl. gesperrt)."
         self.dialogs.clear()
         self.allow_delete = True
+        popup = self.page.locator(".zep-confirmpopup").last
         try:
             link.first.click()
+            confirm = popup.locator("input.confirm-button")
+            try:
+                confirm.wait_for(state="visible", timeout=6000)
+            except self.PWTimeout:
+                confirm = None                   # evtl. Browser-Rückfrage (schon beantwortet)
+            if confirm is not None:
+                msg = popup.inner_text().lower()
+                if "lösch" not in msg or f"{ref['von']} - {ref['bis']}" not in msg:
+                    self.click_quiet(popup.locator("input.cancel-button"))
+                    return f"Unerwartete ZEP-Rückfrage – nicht bestätigt: {popup.inner_text()[:120]}"
+                for _ in range(40):              # Knopf ist kurz deaktiviert
+                    if confirm.is_enabled():
+                        break
+                    self.page.wait_for_timeout(100)
+                confirm.click()
+            elif not any("lösch" in m.lower() for m in self.dialogs):
+                return "Die Lösch-Rückfrage von ZEP ist nicht erschienen – bitte in ZEP prüfen."
             self.form.wait_for(state="hidden", timeout=12000)
         except self.PWTimeout:
-            return self.page.evaluate(ZEP_ERROR_JS) or "; ".join(self.dialogs) or "Löschen nicht bestätigt."
+            return self.page.evaluate(ZEP_ERROR_JS) or "ZEP hat das Löschen nicht abgeschlossen."
         finally:
             self.allow_delete = None
-        if not any("löschen" in m.lower() for m in self.dialogs):
-            return "Die Lösch-Rückfrage von ZEP ist nicht erschienen – bitte in ZEP prüfen."
-        self.page.wait_for_timeout(800)
-        if self.find_event(e["ref"]):
+        self.page.wait_for_timeout(1000)
+        if self.find_event(ref):
             return "Der Eintrag steht nach dem Löschen noch in ZEP."
         return None
+
+    @staticmethod
+    def click_quiet(loc):
+        try:
+            loc.click(timeout=2000)
+        except Exception:
+            pass
 
     def fill_and_save(self, e):
         st = self.page.evaluate(ZEP_FILL_JS, e)
@@ -1493,6 +1520,12 @@ class ZepWorker(threading.Thread):
         return None
 
     def cancel(self):
+        try:
+            pop = self.page.locator(".zep-confirmpopup input.cancel-button")
+            if pop.count() and pop.last.is_visible():
+                pop.last.click(timeout=2000)
+        except Exception:
+            pass
         try:
             if self.form.is_visible():
                 self.form.locator("#Abbrechen").click(timeout=3000)
