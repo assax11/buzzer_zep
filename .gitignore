@@ -1,0 +1,20 @@
+# Persönliche Daten – nicht ins Repository
+config.json
+projects.json
+buchungen*.csv
+state.json
+last.json
+pending.json
+buzzer.log
+*.tmp
+
+# Python / Umgebung
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# System
+.DS_Store
+Thumbs.db
+desktop.ini

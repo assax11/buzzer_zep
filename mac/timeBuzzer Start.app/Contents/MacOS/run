@@ -1,0 +1,30 @@
+#!/bin/bash
+# Startet die timeBuzzer-Zeiterfassung im Hintergrund (ohne Terminal).
+APP_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+for d in "$APP_DIR" "$HOME/buzzer_zep"; do
+  if [ -f "$d/buzzer_zep.py" ]; then DIR="$d"; break; fi
+done
+note() { osascript -e "display notification \"$1\" with title \"timeBuzzer\"" >/dev/null 2>&1; }
+alert() { osascript -e "display alert \"timeBuzzer\" message \"$1\" as critical" >/dev/null 2>&1; }
+if [ -z "$DIR" ]; then
+  alert "buzzer_zep.py nicht gefunden. Die App in den Ordner mit buzzer_zep.py legen oder den Ordner ~/buzzer_zep verwenden."
+  exit 1
+fi
+PY="$DIR/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  alert "Python-Umgebung nicht gefunden: $PY"
+  exit 1
+fi
+if pgrep -f "buzzer_zep.py" >/dev/null; then
+  note "Zeiterfassung läuft bereits."
+  exit 0
+fi
+cd "$DIR"
+nohup "$PY" "$DIR/buzzer_zep.py" >>"$DIR/buzzer.log" 2>&1 </dev/null &
+disown
+sleep 1.5
+if pgrep -f "buzzer_zep.py" >/dev/null; then
+  note "Zeiterfassung gestartet."
+else
+  alert "Start fehlgeschlagen – Details in $DIR/buzzer.log"
+fi

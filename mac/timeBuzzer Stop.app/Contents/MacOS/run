@@ -1,0 +1,9 @@
+#!/bin/bash
+# Beendet die im Hintergrund laufende timeBuzzer-Zeiterfassung.
+note() { osascript -e "display notification \"$1\" with title \"timeBuzzer\"" >/dev/null 2>&1; }
+if pgrep -f "buzzer_zep.py" >/dev/null; then
+  pkill -f "buzzer_zep.py"
+  note "Zeiterfassung beendet. Eine laufende Erfassung bleibt gespeichert."
+else
+  note "Zeiterfassung lief nicht."
+fi

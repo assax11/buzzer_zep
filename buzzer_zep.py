@@ -854,7 +854,7 @@ def load_bookings():
     """Alle Zeilen aus buchungen.csv als Dicts mit date (date), hours (float) usw.
     Gibt (buchungen, anzahl_unlesbarer_zeilen) zurück."""
     out, bad = [], 0
-    for r in read_csv():
+    for idx, r in enumerate(read_csv()):
         try:
             d = parse_date(r["date"])
             f = datetime.combine(d, parse_time(r["from"]))
@@ -869,8 +869,22 @@ def load_bookings():
         out.append({"date": d, "from": f"{f:%H:%M}", "to": "24:00" if end_of_day else f"{t:%H:%M}",
                     "hours": hours, "project": r.get("project", ""),
                     "pid": str(r.get("project_id") or r.get("project", "")),
-                    "task": r.get("task", ""), "note": r.get("note", "")})
+                    "task": r.get("task", ""), "note": r.get("note", ""),
+                    "idx": idx, "raw": dict(r)})       # Zeile in buchungen.csv (zum Löschen)
     return out, bad
+
+
+def delete_booking(bk):
+    """Eine Buchung aus buchungen.csv entfernen. Die Zeile wird über Position UND Inhalt
+    wiedergefunden – hat sich die Datei inzwischen geändert, wird nichts gelöscht."""
+    rows = read_csv()
+    i = bk["idx"]
+    if not (0 <= i < len(rows) and rows[i] == bk["raw"]):
+        i = next((n for n, r in enumerate(rows) if r == bk["raw"]), None)
+        if i is None:
+            raise LookupError("Buchung nicht mehr in buchungen.csv gefunden")
+    del rows[i]
+    write_csv(rows)
 
 
 def virtual_screen(w):
@@ -1288,6 +1302,29 @@ class Overview:
                 groups.setdefault(bk["pid"], []).append(bk)
             self.day_table(right, groups, total)
 
+    def ask_delete(self, bk):
+        """✕ in der Tagesansicht: nach Rückfrage die Buchung aus buchungen.csv löschen."""
+        from tkinter import messagebox
+        self.touch()
+        code = split_name(bk["project"])[0] or bk["project"]
+        text = (f"{bk['date']:%d.%m.%Y}   {bk['from']}–{bk['to']}   ({fmt_h(bk['hours'])})\n"
+                f"{code}  ·  {bk['task']}")
+        if bk["note"].strip():
+            text += f"\n„{bk['note']}“"
+        if not messagebox.askyesno("Buchung löschen?", text + "\n\nDiese Buchung wirklich löschen?",
+                                   icon="warning", default="no", parent=self.win):
+            return
+        try:
+            delete_booking(bk)
+        except (OSError, LookupError) as err:
+            messagebox.showerror("Löschen nicht möglich",
+                                 f"{err}\n\nIst buchungen.csv gerade in Excel geöffnet?",
+                                 parent=self.win)
+            return
+        log(f"✕ Buchung gelöscht: {bk['date']} {bk['from']}–{bk['to']}  {code} / {bk['task']}")
+        if self.win is not None:
+            self.set_view(self.view)              # Ansicht mit gleichem Tag neu aufbauen
+
     def day_table(self, parent, groups, total):
         """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme), darunter die Buchungen."""
         import tkinter as tk
@@ -1320,13 +1357,19 @@ class Overview:
                 vals = ("", f"{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
                 for c, val in enumerate(vals):
                     lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b",
-                                   anchor="ne" if c == 4 else "nw", justify="left")
+                                   anchor="e" if c == 4 else "w", justify="left")   # vertikal mittig
                     lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
                     if c == 3:      # Bemerkung: vollständig, Umbruch passend zur Fensterbreite
                         lab.configure(wraplength=360)
                         notes.append(lab)
                         if not str(val).strip():
                             lab.configure(text="⚠  Bemerkung fehlt", fg="#8a5a00", bg="#fff3c4")
+                x = tk.Label(parent, text="✕", font=Picker.FONT, bg=bg, fg="#b0b8b0",
+                             cursor="hand2", padx=8, anchor="center")
+                x.grid(row=r, column=5, sticky="nsew", ipady=5)
+                x.bind("<Enter>", lambda ev: ev.widget.configure(fg="#c62828"))
+                x.bind("<Leave>", lambda ev: ev.widget.configure(fg="#b0b8b0"))
+                x.bind("<Button-1>", lambda ev, bk=bk: self.ask_delete(bk))
                 r += 1
         tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=6, sticky="ew",
                                                        padx=10, pady=(8, 0))

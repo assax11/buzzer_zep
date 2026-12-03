@@ -9,7 +9,8 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Drücken:** Projekt wählen → Vorgang wählen → Erfassung startet (LED grün, kurzes Info-Popup)
 - **Erneut drücken:** fortsetzen / beenden und behalten / beenden und löschen –
   Datum, Von, Bis, Einsatzort (Remote / DE – außer Haus) und Bemerkung editierbar
-- **Doppelklick:** Übersicht *Heute* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik
+- **Doppelklick:** Übersicht *Tag* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik;
+  mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern, Buchungen per ✕ löschen
 - **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
 - Projekte/Vorgänge per Auge-Symbol aus- und einblenden
 - Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
@@ -38,8 +39,11 @@ Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
 - **Windows:** `windows/buzzer_start.vbs` neben `buzzer_zep.py` legen, Verknüpfung in `shell:startup`.
   Beenden mit `windows/buzzer_stop.vbs`. Ausgaben in `buzzer.log`.
   Die venv darf auch unter `%LOCALAPPDATA%\buzzer_zep\venv` liegen (empfohlen bei OneDrive-Ordnern).
-- **macOS:** Pfade in `mac/de.buzzer.zep.plist` anpassen, nach `~/Library/LaunchAgents/` kopieren,
-  `launchctl load ~/Library/LaunchAgents/de.buzzer.zep.plist`.
+- **macOS:** `mac/timeBuzzer Start.app` und `mac/timeBuzzer Stop.app` neben `buzzer_zep.py` legen
+  (oder Skript in `~/buzzer_zep`). Erster Start: Rechtsklick → „Öffnen“ (App ist nicht signiert).
+  Autostart: Systemeinstellungen → Allgemein → Anmeldeobjekte → „timeBuzzer Start“ hinzufügen.
+  Alternativ per LaunchAgent: Pfade in `mac/de.buzzer.zep.plist` anpassen, nach
+  `~/Library/LaunchAgents/` kopieren, `launchctl load ~/Library/LaunchAgents/de.buzzer.zep.plist`.
 
 ## Dateien
 
