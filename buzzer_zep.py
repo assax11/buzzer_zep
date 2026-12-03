@@ -1667,17 +1667,31 @@ class Overview:
                 groups.setdefault(bk["pid"], []).append(bk)
             self.day_table(right, groups, total)
 
-    def ask_delete(self, bk):
-        """✕ in der Tagesansicht: nach Rückfrage die Buchung aus buchungen.csv löschen."""
+    @staticmethod
+    def mark_row(row, on):
+        """Zeile in der Tabelle rot markieren (on) bzw. zurücksetzen."""
+        row["marked"] = on
+        for c in row["cells"]:
+            bg0, fg0 = row["orig"][c]
+            if on:
+                c.configure(bg="#ffcdd2", fg="#c62828" if c is row["cells"][-1] else "#1b1b1b")
+            else:
+                c.configure(bg=bg0, fg=fg0)
+
+    def ask_delete(self, bk, row=None):
+        """✕ in der Tagesansicht: Zeile markieren, nachfragen, dann aus buchungen.csv löschen."""
         from tkinter import messagebox
         self.touch()
         code = split_name(bk["project"])[0] or bk["project"]
-        text = (f"{bk['date']:%d.%m.%Y}   {bk['from']}–{bk['to']}   ({fmt_h(bk['hours'])})\n"
-                f"{code}  ·  {bk['task']}")
-        if bk["note"].strip():
-            text += f"\n„{bk['note']}“"
-        if not messagebox.askyesno("Buchung löschen?", text + "\n\nDiese Buchung wirklich löschen?",
-                                   icon="warning", default="no", parent=self.win):
+        if row:
+            self.mark_row(row, True)
+            self.win.update_idletasks()
+        ok = messagebox.askyesno("Buchung löschen",
+                                 "Wollen Sie den markierten Eintrag wirklich löschen?",
+                                 icon="warning", default="no", parent=self.win)
+        if not ok:
+            if row and self.win is not None:
+                self.mark_row(row, False)
             return
         try:
             delete_booking(bk)
@@ -1744,15 +1758,19 @@ class Overview:
                 x = tk.Label(parent, text="✕", font=Picker.FONT, bg=bg, fg="#b0b8b0",
                              cursor="hand2", padx=8, anchor="center")
                 x.grid(row=r, column=5, sticky="nsew", ipady=5)
-                x.bind("<Enter>", lambda ev: ev.widget.configure(fg="#c62828"))
-                x.bind("<Leave>", lambda ev: ev.widget.configure(fg="#b0b8b0"))
-                x.bind("<Button-1>", lambda ev, bk=bk: self.ask_delete(bk))
-                # ganze Zeile: Hover hervorheben, Klick = bearbeiten
-                orig = {c: c.cget("bg") for c in cells}
+                # ganze Zeile: Hover hervorheben, Klick = bearbeiten; ✕ markiert sie rot
+                row = {"cells": cells + [x], "orig": {c: (c.cget("bg"), c.cget("fg"))
+                                                      for c in cells + [x]}, "marked": False}
+                x.bind("<Enter>", lambda ev, row=row: row["marked"] or ev.widget.configure(fg="#c62828"))
+                x.bind("<Leave>", lambda ev, row=row: row["marked"] or ev.widget.configure(fg="#b0b8b0"))
+                x.bind("<Button-1>", lambda ev, bk=bk, row=row: self.ask_delete(bk, row))
 
-                def hover(on, cells=cells, orig=orig):
-                    for c in cells:
-                        c.configure(bg="#e3efe3" if on and orig[c] in (stripe, white) else orig[c])
+                def hover(on, row=row):
+                    if row["marked"]:
+                        return
+                    for c in row["cells"][:-1]:
+                        bg0 = row["orig"][c][0]
+                        c.configure(bg="#e3efe3" if on and bg0 in (stripe, white) else bg0)
                 for c in cells:
                     c.bind("<Enter>", lambda ev, h=hover: h(True))
                     c.bind("<Leave>", lambda ev, h=hover: h(False))
