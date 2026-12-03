@@ -935,6 +935,15 @@ def delete_booking(bk):
     write_csv(rows)
 
 
+def restore_booking(bk):
+    """Vorgemerkte Löschung zurücknehmen. Die Buchung gilt danach als „geändert“, damit ZEP
+    sicher wieder zum lokalen Stand passt."""
+    rows = read_csv()
+    i = find_booking(rows, bk)
+    rows[i]["zep_del"], rows[i]["zep"] = "", ""
+    write_csv(rows)
+
+
 def save_booking(row, bk=None):
     """Buchung speichern: bk gesetzt = diese Zeile ersetzen, sonst neue Zeile anhängen."""
     rows = read_csv()
@@ -2314,10 +2323,13 @@ class Overview:
         d, m = self.day, self.month
         if view == "month":
             rows = [b for b in allb if (b["date"].year, b["date"].month) == (m.year, m.month)]
+            gone = []
             title = f"Übersicht {MONTHS[m.month - 1]} {m.year}"
             is_current = m == today.replace(day=1)
         else:
             rows = sorted((b for b in allb if b["date"] == d), key=lambda b: b["from"])
+            gone = [b for b in load_bookings(include_deleted=True)[0]
+                    if b["op"] == "delete" and parse_ref(b["ref"])[0] == d]
             title = f"{'Heute, ' if d == today else ''}{WEEKDAYS[d.weekday()]} {d:%d.%m.%Y}"
             is_current = d == today
 
@@ -2367,7 +2379,7 @@ class Overview:
         scroll.outer.pack(side="left", fill="both", expand=True, anchor="n")
         attach_scroll(self.win, scroll.yscroll, scroll.xscroll, wheel_factor=3)
         right = scroll.inner
-        if not rows:
+        if not rows and not gone:
             tk.Label(right, text="Keine Buchungen in diesem Zeitraum.", font=Picker.FONT,
                      fg="#8a948a", bg="#ffffff", padx=24, pady=24).pack()
             if view == "day":
@@ -2380,7 +2392,10 @@ class Overview:
                        footer=("", "Summe", "", fmt_h(total), "100 %"))
         else:
             groups = {}
-            for bk in rows:                       # Reihenfolge: erste Buchung des Tages zuerst
+            # Reihenfolge: erste Buchung des Tages zuerst; vorgemerkte Löschungen an ihrer
+            # ZEP-Uhrzeit einsortiert (ausgegraut, zählen nicht mit)
+            for bk in sorted(rows + gone, key=lambda b: parse_ref(b["ref"])[1]
+                             if b["op"] == "delete" else b["from"]):
                 groups.setdefault(bk["pid"], []).append(bk)
             self.day_table(right, groups, total)
 
@@ -2432,6 +2447,42 @@ class Overview:
         bt.bind("<Leave>", lambda ev: bt.configure(bg="#e8f5e9"))
         return bt
 
+    def deleted_row(self, parent, r, bk, bg):
+        """Lokal gelöschte Buchung, die in ZEP noch gelöscht werden muss: ausgegraut und
+        durchgestrichen, mit ⇪-Symbol; ↺ nimmt die Löschung zurück."""
+        import tkinter as tk
+        grey, red = "#a8b0a8", "#c62828"
+        strike = (Picker.FONT[0], Picker.FONT[1], "overstrike")
+        _, rv, rb = parse_ref(bk["ref"])
+        vals = ("", f"⇪ {rv}–{rb}", bk["task"], bk["note"] or "", fmt_h(bk["hours"]))
+        for c, val in enumerate(vals):
+            lab = tk.Label(parent, text=val, font=strike if c in (2, 3, 4) else Picker.FONT, bg=bg,
+                           fg=grey, anchor="e" if c == 4 else "w", justify="left")
+            lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
+            if c == 1:
+                lab.configure(fg=red)            # ⇪ = Löschung muss noch nach ZEP
+            if c == 3:
+                lab.configure(wraplength=360)
+        undo = tk.Label(parent, text="↺", font=Picker.FONT, bg=bg, fg="#8a948a", cursor="hand2",
+                        padx=8, anchor="center")
+        undo.grid(row=r, column=5, sticky="nsew", ipady=5)
+        undo.bind("<Enter>", lambda ev: undo.configure(fg=Picker.ACCENT))
+        undo.bind("<Leave>", lambda ev: undo.configure(fg="#8a948a"))
+        undo.bind("<Button-1>", lambda ev, bk=bk: self.restore(bk))
+        return r + 1
+
+    def restore(self, bk):
+        from tkinter import messagebox
+        self.touch()
+        try:
+            restore_booking(bk)
+        except (OSError, LookupError) as err:
+            messagebox.showerror("Nicht möglich", f"{err}\n\nIst buchungen.csv gerade in Excel geöffnet?",
+                                 parent=self.win)
+            return
+        log(f"↺ Löschung zurückgenommen: {bk['date']} {bk['from']}–{bk['to']}  {bk['task']}")
+        self.set_view(self.view)
+
     def day_table(self, parent, groups, total):
         """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme), darunter die Buchungen."""
         import tkinter as tk
@@ -2446,7 +2497,7 @@ class Overview:
         r = 1
         for pid, items in groups.items():
             code, desc = split_name(items[0]["project"])
-            sub = sum(bk["hours"] for bk in items)
+            sub = sum(bk["hours"] for bk in items if bk["op"] != "delete")
             tk.Frame(parent, height=1, bg="#e3e7e3").grid(row=r, column=0, columnspan=6, sticky="ew",
                                                          padx=10, pady=(8, 0))
             r += 1
@@ -2461,6 +2512,9 @@ class Overview:
             r += 1
             for n, bk in enumerate(items):
                 bg = stripe if n % 2 == 0 else white
+                if bk["op"] == "delete":
+                    r = self.deleted_row(parent, r, bk, bg)
+                    continue
                 mark = {None: "✓ ", "update": "✎ "}.get(bk["op"], "")
                 vals = ("", f"{mark}{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
                 cells = []
@@ -2508,6 +2562,10 @@ class Overview:
             row=r + 1, column=4, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
         self.add_button(parent).grid(row=r + 2, column=1, columnspan=3, sticky="w",
                                      padx=8, pady=(2, 14))
+        if any(bk["op"] == "delete" for items in groups.values() for bk in items):
+            tk.Label(parent, text="⇪ durchgestrichen = in ZEP noch zu löschen   ·   ↺ = zurücknehmen",
+                     font=Picker.FONT_SMALL, fg="#8a948a", bg=white, anchor="w").grid(
+                row=r + 3, column=1, columnspan=3, sticky="w", padx=8, pady=(0, 12))
         tk.Frame(parent, width=10, bg=white).grid(row=0, column=5, sticky="ns")
         parent.columnconfigure(3, weight=1)
 
