@@ -25,7 +25,6 @@
     "billable": true,
     "round_minutes": 15,
     "default_note": "",
-    "show_summary": true,
     "work_location": "remote"
   },
   "zep_url": "https://www.zep-online.de/zepnatuvion/view/index.php",

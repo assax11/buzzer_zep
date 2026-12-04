@@ -7,8 +7,8 @@ Ablauf:
            -> Popup "Vorgang wählen"   (entfällt, wenn das Projekt nur einen Vorgang hat)
            -> Zeiterfassung läuft      (LED grün)
   Drücken  -> Popup fortsetzen / beenden und behalten / beenden und löschen
-              (Datum, Von, Bis, Einsatzort und Bemerkung editierbar)
-           -> bei Bemerkung: Popup "Buchung prüfen" -> Zeile in buchungen.csv
+              (Datum, Von, Bis, Einsatzort und Bemerkung editierbar, gebuchte Zeit groß angezeigt)
+           -> beenden und behalten = Zeile in buchungen.csv
   Doppelklick -> Übersicht (Monat / Heute) mit Stunden pro Projekt und Kreisgrafik;
                  Drehen = Ansicht umschalten, Drücken = schließen. Eine laufende Erfassung läuft weiter.
   Hand am Knopf (ohne Drücken, Annäherungssensor) -> bei laufender Erfassung Info-Popup
@@ -293,7 +293,7 @@ class Picker:
 
         if info:
             info_box(w, info).pack(fill="x", pady=(8, 6), **pad)
-        if visual:                               # z. B. Zeitleiste in „Buchung prüfen“
+        if visual:                               # z. B. gebuchte Zeit im Beenden-Popup
             visual(w).pack(fill="x", pady=(2, 6), **pad)
 
         self.fields, self.validate, self.on_fields, self.field_values = {}, validate, on_fields, {}
@@ -751,31 +751,26 @@ class TouchInfo:
         self.win = None
 
 
-def time_block(parent, s, e, warn_no_note=False):
-    """Gebuchte Zeit groß und deutlich in einem eigenen Block (für „Buchung prüfen“),
-    darüber ggf. ein gelber Hinweis, dass keine Bemerkung erfasst wurde."""
+def time_block(parent, s, e):
+    """Gebuchte (gerundete) Zeit groß und deutlich in einem eigenen Block (im Beenden-Popup).
+    block.show(s, e) aktualisiert die Anzeige, z. B. nach Änderung von Von/Bis."""
     import tkinter as tk
-    wrap = tk.Frame(parent, bg=parent.cget("bg"))
-    if warn_no_note:
-        yb, yfg = "#fff8e1", "#8a5a00"
-        warn = tk.Frame(wrap, bg=yb, highlightthickness=2, highlightbackground="#ffca28")
-        warn.pack(fill="x", pady=(0, 8))
-        tk.Label(warn, text="⚠  Keine Bemerkung erfasst", font=(Picker.FONT[0], 14, "bold"),
-                 fg=yfg, bg=yb, anchor="w").pack(fill="x", padx=14, pady=(8, 0))
-        tk.Label(warn, text="Zum Nachtragen „Zurück zur laufenden Erfassung“ wählen und beim "
-                            "nächsten Beenden eine Bemerkung eintragen.",
-                 font=Picker.FONT_SMALL, fg=yfg, bg=yb, anchor="w", justify="left",
-                 wraplength=700).pack(fill="x", padx=14, pady=(2, 8))
     # Hellgrün mit dunkler Schrift, damit er sich vom grünen Auswahlbalken darunter abhebt
     bg, fg = "#e8f5e9", "#1b5e20"
-    box = tk.Frame(wrap, bg=bg, highlightthickness=2, highlightbackground="#a5d6a7")
-    box.pack(fill="x")
+    box = tk.Frame(parent, bg=bg, highlightthickness=2, highlightbackground="#a5d6a7")
     inner = tk.Frame(box, bg=bg)
     inner.pack(pady=14)
-    tk.Label(inner, text=f"{s:%H:%M} – {e:%H:%M}", font=(Picker.FONT[0], 26, "bold"),
-             fg=fg, bg=bg).pack(side="left", padx=(0, 26))
-    tk.Label(inner, text=fmt_hours(e - s), font=(Picker.FONT[0], 26), fg=fg, bg=bg).pack(side="left")
-    return wrap
+    span = tk.Label(inner, font=(Picker.FONT[0], 26, "bold"), fg=fg, bg=bg)
+    span.pack(side="left", padx=(0, 26))
+    dur = tk.Label(inner, font=(Picker.FONT[0], 26), fg=fg, bg=bg)
+    dur.pack(side="left")
+
+    def show(s, e):
+        span.config(text=f"{s:%H:%M} – {'24:00' if e.time() == datetime.min.time() and e.date() > s.date() else f'{e:%H:%M}'}")
+        dur.config(text=fmt_hours(e - s))
+    box.show = show
+    show(s, e)
+    return box
 
 
 def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=None):
@@ -3003,16 +2998,22 @@ class App:
                 return "Erfassung länger als 24 Stunden"
             return None
 
-        def booked_text(s_dt, e_dt):
+        def slot(s_dt, e_dt):                    # so wird gebucht (auf volle 15 Minuten gerundet)
             last = load_json(LAST_FILE, {})
             last_end = datetime.fromisoformat(last["last_end"]) if last.get("last_end") else None
-            bs, be = booking_slot(s_dt, e_dt, self.cfg["booking"].get("round_minutes", 15), last_end)
-            return f"✔  Beenden und behalten  –  wird als {fmt_hours(be - bs)} gebucht"
+            return booking_slot(s_dt, e_dt, self.cfg["booking"].get("round_minutes", 15), last_end)
 
-        def refresh(vals):                       # bei jeder Eingabe: Titel + Buchungsdauer
+        block = {}
+
+        def visual(parent):
+            block["w"] = time_block(parent, *slot(start, end))
+            return block["w"]
+
+        def refresh(vals):                       # bei jeder Eingabe: Titel + gebuchte Zeit
             s_dt, e_dt = parse(vals)
             self.picker.set_title(f"{fmt_duration(e_dt - s_dt)} erfasst")
-            self.picker.set_item_text(1, booked_text(s_dt, e_dt))
+            if block.get("w") is not None and block["w"].winfo_exists():
+                block["w"].show(*slot(s_dt, e_dt))
 
         def done(choice):
             note = self.picker.entry_text           # Bemerkung bleibt in jedem Fall erhalten
@@ -3032,7 +3033,7 @@ class App:
         log(f"■ Gestoppt nach {fmt_duration(end - start)} – Rückfrage: fortsetzen, behalten oder löschen?")
         self.blink(GREEN)
         items = [("▶  Aktuelle Erfassung fortsetzen", "resume"),
-                 (booked_text(start, end), True),
+                 ("✔  Beenden und buchen", True),
                  ("✕  Beenden und löschen  –  nichts buchen", False)]
         self.wheel_acc = 0
         self.picker.open(f"{fmt_duration(end - start)} erfasst", items, 0, done, geo_key="picker_stop",
@@ -3041,7 +3042,7 @@ class App:
                                  ("from", "Von", defaults["from"], 6),
                                  ("to", "Bis", defaults["to"], 6),
                                  ("loc", "Einsatzort", loc0, None, LOCATIONS)],
-                         validate=validate, on_fields=refresh,
+                         validate=validate, on_fields=refresh, visual=visual,
                          error_items=[("↩  Änderung verwerfen und fortsetzen", "discard")],
                          entry=note0 or self.cfg["booking"].get("default_note", ""))
 
@@ -3121,38 +3122,6 @@ class App:
         last_end = datetime.fromisoformat(last["last_end"]) if last.get("last_end") else None
         s, e = booking_slot(start, end, b.get("round_minutes", 15), last_end)
         note = (note if note is not None else b.get("default_note", "")).strip()
-        if not b.get("show_summary", True):
-            return self.book(s, e, sel, note, location, start)
-
-        code, desc = split_name(sel.get("project", ""))
-        acts = load_json(PROJECTS_FILE, {}).get("activities", {})
-        act = sel.get("activity_id") or b.get("activity_id", "")
-        day = f"{WEEKDAYS[s.weekday()]}, {s:%d.%m.%Y}"
-        info = [("Projekt", f"{code}  ·  {desc}" if code else desc or "–"),
-                ("Vorgang", sel.get("task", "–")),
-                ("Tätigkeit", f"{act} ({acts[act]})" if act in acts else str(act or "–")),
-                ("Einsatzort", LOCATION_NAMES.get(location or b.get("work_location", "remote"),
-                                                  location or "–")),
-                ("Datum", day if s.date() == e.date() or e.time() == datetime.min.time()
-                 else f"{day} – {WEEKDAYS[e.weekday()]}, {e:%d.%m.%Y}"),
-                ]
-        if note:                                 # Bemerkung nur anzeigen, wenn erfasst (nicht editierbar)
-            info.append(("Bemerkung", note))
-        items = [(f"✔  Buchen  ({fmt_hours(e - s)})", "book"),
-                 ("↩  Zurück zur laufenden Erfassung  –  nichts buchen", None)]
-        self.led.set(*YELLOW)
-        self.wheel_acc = 0
-        self.picker.open("Buchung prüfen", items, 0,
-                         lambda c: self.summary_done(c, s, e, sel, location, start, note),
-                         geo_key="picker_summary", info=info,
-                         visual=lambda parent: time_block(parent, s, e, warn_no_note=not note))
-
-    def summary_done(self, choice, s, e, sel, location=None, start=None, note=""):
-        self.led.set(*OFF)
-        if choice != "book":                    # Zurück, Esc oder Zeitüberschreitung:
-            if choice is TIMEOUT:               # nie automatisch buchen oder verwerfen
-                log("Zeitüberschreitung bei „Buchung prüfen“ – Erfassung läuft weiter")
-            return self.resume(start or s, sel, note, location)
         self.book(s, e, sel, note, location, start)
 
     def discard(self):
