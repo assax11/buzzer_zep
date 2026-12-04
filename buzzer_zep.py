@@ -265,7 +265,7 @@ class Picker:
         return self.win is not None
 
     def open(self, title, items, preselect, callback, info=None, entry=None, subtitle=None,
-             on_toggle=None, fields=None, validate=None, on_fields=None, error_items=None,
+             on_toggle=None, fields=None, validate=None, on_fields=None, error_items=None, note_warn=None,
              geo_key=None, visual=None):
         """items: Liste (Spalten, Wert); Spalten = str oder (links, rechts).
         info: Liste (Bezeichnung, Text) für den Übersichtsblock.
@@ -349,6 +349,22 @@ class Picker:
             e.bind("<Return>", lambda ev: self.confirm())
             e.bind("<Key>", lambda ev: self.touch())
             self.entry = e
+            if note_warn:                        # gelber Hinweis, solange die Bemerkung leer ist
+                yb, yfg = "#fff8e1", "#8a5a00"
+                warn = tk.Frame(w, bg=yb, highlightthickness=2, highlightbackground="#ffca28")
+                tk.Label(warn, text="⚠  " + note_warn, font=(self.FONT[0], 13, "bold"), fg=yfg, bg=yb,
+                         anchor="w").pack(fill="x", padx=12, pady=6)
+
+                def upd(ev=None):
+                    if not warn.winfo_exists():
+                        return
+                    if e.get().strip():
+                        warn.pack_forget()
+                    elif not warn.winfo_ismapped():
+                        warn.pack(fill="x", pady=(0, 6), after=e, **pad)
+                e.bind("<KeyRelease>", upd, add="+")
+                e.bind("<<Paste>>", lambda ev: w.after(10, upd), add="+")
+                upd()
 
         frame = tk.Frame(w, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
         frame.pack(fill="both", expand=True, pady=(8, 4), **pad)
@@ -758,8 +774,10 @@ def time_block(parent, s, e):
     # Hellgrün mit dunkler Schrift, damit er sich vom grünen Auswahlbalken darunter abhebt
     bg, fg = "#e8f5e9", "#1b5e20"
     box = tk.Frame(parent, bg=bg, highlightthickness=2, highlightbackground="#a5d6a7")
+    tk.Label(box, text="Gebuchte Zeit", font=Picker.FONT_SMALL, fg=fg, bg=bg,
+             anchor="w").pack(fill="x", padx=14, pady=(8, 0))
     inner = tk.Frame(box, bg=bg)
-    inner.pack(pady=14)
+    inner.pack(pady=(2, 14))
     span = tk.Label(inner, font=(Picker.FONT[0], 26, "bold"), fg=fg, bg=bg)
     span.pack(side="left", padx=(0, 26))
     dur = tk.Label(inner, font=(Picker.FONT[0], 26), fg=fg, bg=bg)
@@ -3044,7 +3062,8 @@ class App:
                                  ("loc", "Einsatzort", loc0, None, LOCATIONS)],
                          validate=validate, on_fields=refresh, visual=visual,
                          error_items=[("↩  Änderung verwerfen und fortsetzen", "discard")],
-                         entry=note0 or self.cfg["booking"].get("default_note", ""))
+                         entry=note0 or self.cfg["booking"].get("default_note", ""),
+                         note_warn="Noch keine Bemerkung erfasst")
 
     @staticmethod
     def running_info(sel, start, note="", location=None):
