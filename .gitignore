@@ -6,6 +6,7 @@ state.json
 last.json
 pending.json
 buzzer.log
+backup/
 *.tmp
 
 # Python / Umgebung

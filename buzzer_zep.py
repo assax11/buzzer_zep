@@ -34,6 +34,7 @@ import csv
 import json
 import math
 import re
+import shutil
 import os
 import queue
 import subprocess
@@ -51,6 +52,8 @@ PROJECTS_FILE = BASE / "projects.json"
 STATE_FILE = BASE / "state.json"
 LAST_FILE = BASE / "last.json"         # zuletzt gewähltes Projekt/Vorgang (Vorauswahl)
 CSV_FILE = BASE / "buchungen.csv"
+BACKUP_DIR = BASE / "backup"          # tägliche Sicherungen von buchungen.csv
+BACKUP_KEEP = 10                      # Anzahl Sicherungen (config "backup_keep", 0 = aus)
 CSV_FIELDS = ["date", "from", "to", "duration_h", "project", "task", "note",
               "project_id", "project_task_id", "activity_id", "billable", "work_location",
               "zep", "zep_ref", "zep_del"]
@@ -109,7 +112,32 @@ def read_csv():
         return list(csv.DictReader(f, delimiter=";"))
 
 
+def backup_csv():
+    """Einmal pro Tag vor dem ersten Schreiben: buchungen.csv nach backup/buchungen_JJJJ-MM-TT.csv
+    kopieren (= Stand vom Ende des letzten Arbeitstags). Behalten werden die BACKUP_KEEP neuesten
+    Sicherungen, also die letzten n Tage mit Änderungen. Ein Fehler hier blockiert nie das Buchen;
+    da dann noch keine Datei von heute existiert, wird es beim nächsten Schreiben erneut versucht."""
+    if BACKUP_KEEP <= 0 or not CSV_FILE.exists() or CSV_FILE.stat().st_size == 0:
+        return
+    target = BACKUP_DIR / f"buchungen_{datetime.now():%Y-%m-%d}.csv"
+    if target.exists():
+        return
+    try:
+        BACKUP_DIR.mkdir(exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        shutil.copy2(CSV_FILE, tmp)
+        os.replace(tmp, target)              # nie eine halb geschriebene Sicherung
+        log(f"⛁ Sicherung angelegt: backup/{target.name}")
+        old = sorted(BACKUP_DIR.glob("buchungen_????-??-??.csv"))
+        for f in old[:-BACKUP_KEEP]:
+            f.unlink()
+            log(f"⛁ Alte Sicherung gelöscht: backup/{f.name}")
+    except OSError as err:
+        log(f"⚠ Sicherung von buchungen.csv fehlgeschlagen: {err}")
+
+
 def write_csv(rows):
+    backup_csv()
     with CSV_FILE.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=CSV_FIELDS, delimiter=";", extrasaction="ignore")
         w.writeheader()
@@ -2727,6 +2755,8 @@ class App:
                      "macOS/Homebrew:  brew install python-tk@3.X  (3.X = deine Python-Version)")
         self.root.withdraw()
         self.cfg = cfg
+        global BACKUP_KEEP
+        BACKUP_KEEP = int(cfg.get("backup_keep", BACKUP_KEEP))
         self.button = cfg.get("button") or sys.exit("Kein Knopf konfiguriert – zuerst --learn ausführen.")
         self.data = load_json(PROJECTS_FILE, {"projects": []})
         self.projects = self.data.setdefault("projects", [])

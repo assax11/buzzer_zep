@@ -70,5 +70,12 @@ Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
 | `projects.example.json` / `projects.json` | Projekte und Vorgänge | nur Beispiel |
 | `buchungen.csv` | Buchungen (`;`-getrennt, Excel-tauglich) | nein |
 | `state.json`, `last.json`, `buzzer.log` | Laufzeitdaten | nein |
+| `backup/buchungen_JJJJ-MM-TT.csv` | tägliche Sicherung der Buchungen | nein |
 
 Persönliche Dateien sind per `.gitignore` ausgeschlossen.
+
+**Sicherung:** Einmal pro Tag, vor der ersten Änderung an `buchungen.csv` (Buchung, Bearbeiten,
+Löschen, ZEP-Abgleich), wird der bisherige Stand nach `backup/` kopiert. Der Ordner wird bei Bedarf
+angelegt. Es bleiben die letzten `backup_keep` Sicherungen erhalten (Standard 10, `0` = aus), also
+die letzten 10 Tage mit Änderungen. Zurückholen: gewünschte Datei als `buchungen.csv` zurückkopieren
+(Programm vorher beenden).
