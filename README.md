@@ -10,7 +10,8 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Erneut drücken:** fortsetzen / beenden und behalten / beenden und löschen –
   Datum, Von, Bis, Einsatzort (Remote / DE – außer Haus) und Bemerkung editierbar
 - **Doppelklick:** Übersicht *Tag* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik;
-  mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern
+  mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern. Zeitstrahl: Maus über einem Block zeigt
+  von–bis, Dauer und Bemerkung; Klick markiert die zugehörige Zeile in der Tabelle
 - **Tagesansicht bearbeiten (Maus):** Zeile anklicken = Buchung bearbeiten (Projekt, Vorgang,
   Datum, Von/Bis/Dauer – rechnen sich gegenseitig nach –, Einsatzort, Bemerkung);
   „＋ Buchung hinzufügen“ für Nachträge; ✕ = löschen

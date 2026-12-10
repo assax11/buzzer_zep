@@ -896,16 +896,61 @@ def time_block(parent, s, e):
     return box
 
 
-def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=None):
+class Tooltip:
+    """Kleines Hinweisfenster neben dem Mauszeiger (für Canvas-Elemente)."""
+
+    def __init__(self, widget):
+        self.widget, self.win = widget, None
+        widget.bind("<Destroy>", lambda ev: self.hide(), add="+")
+
+    def show(self, ev, text):
+        import tkinter as tk
+        if self.win is None:
+            self.win = tk.Toplevel(self.widget)
+            self.win.overrideredirect(True)
+            try:
+                self.win.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            self.lab = tk.Label(self.win, font=Picker.FONT_SMALL, bg="#fffde7", fg="#1b1b1b",
+                                justify="left", anchor="w", padx=10, pady=6, wraplength=420,
+                                highlightthickness=1, highlightbackground="#c9c29a")
+            self.lab.pack()
+        self.lab.configure(text=text)
+        self.move(ev)
+
+    def move(self, ev):
+        if self.win is None:
+            return
+        self.win.update_idletasks()
+        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
+        sw = self.widget.winfo_screenwidth()
+        x = min(ev.x_root + 14, sw - w - 4)
+        y = ev.y_root - h - 10                   # über dem Mauszeiger (die Zeitleiste liegt unten)
+        if y < 0:
+            y = ev.y_root + 18
+        self.win.geometry(f"+{int(x)}+{int(y)}")
+
+    def hide(self):
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            self.win = None
+
+
+def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=None, on_click=None):
     """Zeitstrahl eines Tages: jede Buchung als Block in Projektfarbe (mit Projektnummer),
-    eine laufende Erfassung hellgrün bis jetzt. Passt sich der Fensterbreite an."""
+    eine laufende Erfassung hellgrün bis jetzt. Passt sich der Fensterbreite an.
+    Maus über einem Block: Tooltip (von–bis, Dauer, Bemerkung); Klick: on_click(buchung)."""
     import tkinter as tk
     blocks = []
     for bk in bookings:
         day0 = datetime.combine(bk["date"], datetime.min.time())
         f = day0 + timedelta(hours=int(bk["from"][:2]), minutes=int(bk["from"][3:5]))
         t = day0 + timedelta(hours=int(bk["to"][:2]), minutes=int(bk["to"][3:5]))
-        blocks.append((f, t, color_for(bk["pid"]), split_name(bk["project"])[0] or bk["project"][:12]))
+        blocks.append((f, t, color_for(bk["pid"]), split_name(bk["project"])[0] or bk["project"][:12], bk))
     today0 = datetime.combine(day or datetime.now().date(), datetime.min.time())
     times = [x for f, t, *_ in blocks for x in (f, t)]
     if running:
@@ -915,6 +960,13 @@ def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=No
     lo = lo.replace(minute=0, second=0, microsecond=0)
     hi = hi.replace(minute=0, second=0, microsecond=0) + (timedelta(hours=1) if hi.minute or hi.second else timedelta())
     cv = tk.Canvas(parent, height=78, bg=bg, highlightthickness=0)
+    tip = Tooltip(cv)
+    cv.selected = None                           # angeklickte Buchung (Rahmen)
+
+    def tip_text(bk):
+        note = (bk.get("note") or "").strip() or "– ohne Bemerkung –"
+        return (f"{bk['from']} – {bk['to']}   ·   {fmt_h(bk['hours'])}\n"
+                f"{split_name(bk['project'])[0]}  ·  {bk['task']}\n{note}")
 
     def draw(ev=None):
         cv.delete("all")
@@ -924,12 +976,21 @@ def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=No
         X = lambda dt: x0 + (x1 - x0) * (dt - lo).total_seconds() / span
         top, bh, axis = 6, 38, 52
         cv.create_rectangle(x0, top, x1, top + bh, fill="#e9ece9", outline="")
-        for f, t, color, code in blocks:
+        for n, (f, t, color, code, bk) in enumerate(blocks):
             a, b = X(f), X(t)
-            cv.create_rectangle(a, top, b, top + bh, fill=color, outline="#ffffff", width=1)
+            tag = f"bk{n}"
+            sel = cv.selected is bk
+            cv.create_rectangle(a, top, b, top + bh, fill=color, tags=(tag, "block"),
+                                outline="#1b1b1b" if sel else "#ffffff", width=3 if sel else 1)
             if b - a > 8 * len(code) + 10:
-                cv.create_text((a + b) / 2, top + bh / 2, text=code, fill="#ffffff",
+                cv.create_text((a + b) / 2, top + bh / 2, text=code, fill="#ffffff", tags=(tag, "block"),
                                font=(Picker.FONT[0], 11, "bold"))
+            cv.tag_bind(tag, "<Enter>", lambda ev, bk=bk: (cv.configure(cursor="hand2"),
+                                                          tip.show(ev, tip_text(bk))))
+            cv.tag_bind(tag, "<Motion>", tip.move)
+            cv.tag_bind(tag, "<Leave>", lambda ev: (cv.configure(cursor=""), tip.hide()))
+            if on_click:
+                cv.tag_bind(tag, "<Button-1>", lambda ev, bk=bk: click(bk))
         if running:
             a, b = X(max(running, lo)), X(datetime.now())
             cv.create_rectangle(a, top, max(b, a + 3), top + bh, fill="#c8e6c9",
@@ -951,6 +1012,12 @@ def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=No
         now = datetime.now()
         if lo <= now <= hi:                              # Markierung „jetzt“
             cv.create_line(X(now), top - 4, X(now), top + bh + 4, fill="#c62828", width=2)
+
+    def click(bk):
+        cv.selected = bk
+        tip.hide()
+        draw()
+        on_click(bk)
     cv.bind("<Configure>", draw)
     return cv
 
@@ -2946,8 +3013,8 @@ class Overview:
         if view == "day" and (rows or st.get("start")):
             running = datetime.fromisoformat(st["start"]) if st.get("start") else None
             # unten verankern: Kreisgrafik und Tabelle stehen in Tages- und Monatsansicht gleich
-            day_timeline(self.body, rows, self.color_for, running, bg=self.BG, day=d).pack(
-                side="bottom", fill="x", pady=(12, 0))
+            day_timeline(self.body, rows, self.color_for, running, bg=self.BG, day=d,
+                         on_click=self.select_booking).pack(side="bottom", fill="x", pady=(12, 0))
 
         main = tk.Frame(self.body, bg=self.BG)
         main.pack(fill="both", expand=True, pady=(8, 0))
@@ -2959,6 +3026,7 @@ class Overview:
 
         scroll = ScrollFrame(main)
         scroll.outer.pack(side="left", fill="both", expand=True, anchor="n")
+        self.table_scroll, self.day_rows, self.sel_row = scroll, {}, None
         attach_scroll(self.win, scroll.yscroll, scroll.xscroll, wheel_factor=3)
         right = scroll.inner
         if not rows and not gone:
@@ -2985,12 +3053,39 @@ class Overview:
     def mark_row(row, on):
         """Zeile in der Tabelle rot markieren (on) bzw. zurücksetzen."""
         row["marked"] = on
+        row["sel"] = False
         for c in row["cells"]:
             bg0, fg0 = row["orig"][c]
             if on:
                 c.configure(bg="#ffcdd2", fg="#c62828" if c is row["cells"][-1] else "#1b1b1b")
             else:
                 c.configure(bg=bg0, fg=fg0)
+
+    SEL_BG = "#c8e6c9"
+
+    def select_booking(self, bk):
+        """Klick auf einen Block der Zeitleiste: zugehörige Tabellenzeile markieren und zeigen."""
+        self.touch()
+        old, row = getattr(self, "sel_row", None), getattr(self, "day_rows", {}).get(id(bk))
+        if old and old is not row and not old["marked"]:
+            old["sel"] = False
+            for c in old["cells"]:
+                c.configure(bg=old["orig"][c][0])
+        if not row or not row["cells"][0].winfo_exists():
+            return
+        row["sel"] = True
+        self.sel_row = row
+        for c in row["cells"]:
+            if not (c is row["cells"][3] and row["orig"][c][0] == "#fff3c4"):   # Warnfeld bleibt gelb
+                c.configure(bg=self.SEL_BG)
+        # Zeile in den sichtbaren Bereich scrollen
+        sf = self.table_scroll
+        sf.inner.update_idletasks()
+        y, h = row["cells"][1].winfo_y(), row["cells"][1].winfo_height()
+        total, view = sf.inner.winfo_height(), sf.canvas.winfo_height()
+        top = sf.canvas.canvasy(0)
+        if total > view and (y < top or y + h > top + view):
+            sf.canvas.yview_moveto(max(0, (y - view / 3) / total))
 
     def ask_delete(self, bk, row=None):
         """✕ in der Tagesansicht: Zeile markieren, nachfragen, dann aus buchungen.csv löschen."""
@@ -3143,13 +3238,14 @@ class Overview:
                 x.grid(row=r, column=5, sticky="nsew", ipady=5)
                 # ganze Zeile: Hover hervorheben, Klick = bearbeiten; ✕ markiert sie rot
                 row = {"cells": cells + [x], "orig": {c: (c.cget("bg"), c.cget("fg"))
-                                                      for c in cells + [x]}, "marked": False}
+                                                      for c in cells + [x]}, "marked": False, "sel": False}
+                self.day_rows[id(bk)] = row
                 x.bind("<Enter>", lambda ev, row=row: row["marked"] or ev.widget.configure(fg="#c62828"))
                 x.bind("<Leave>", lambda ev, row=row: row["marked"] or ev.widget.configure(fg="#b0b8b0"))
                 x.bind("<Button-1>", lambda ev, bk=bk, row=row: self.ask_delete(bk, row))
 
                 def hover(on, row=row):
-                    if row["marked"]:
+                    if row["marked"] or row["sel"]:
                         return
                     for c in row["cells"][:-1]:
                         bg0 = row["orig"][c][0]

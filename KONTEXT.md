@@ -14,7 +14,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Grüner Block „Gebuchte Zeit“ zeigt die auf 15 Min. gerundete Buchung live; gelber Hinweis, solange
   die Bemerkung leer ist. Buchung geht direkt nach `buchungen.csv` (Dialog „Buchung prüfen“ wurde entfernt).
 - **Doppelklick** → Übersicht (Tag/Monat, Kreisdiagramm, Zeitstrahl unter der Tagestabelle, Blättern ◀ ▶
-  begrenzt auf Datenbereich, Zeilen bearbeiten/hinzufügen/löschen).
+  begrenzt auf Datenbereich, Zeilen bearbeiten/hinzufügen/löschen). Zeitstrahl (`day_timeline`):
+  Tooltip (`Tooltip`, von–bis, Dauer, Projekt·Vorgang, Bemerkung) und Klick → `Overview.select_booking`
+  markiert die Tabellenzeile hellgrün (`day_rows[id(bk)]`) und scrollt sie ins Bild; Block mit Rahmen.
 - **„⇪ An ZEP (n offen)“** → Abgleich mit ZEP über die Weboberfläche (Playwright + Edge/Chrome), da kein API-Token.
 - Nach jedem ZEP-Abgleich (auch ohne offene Buchungen: „⟳ Projekte & Budgets aktualisieren“) werden
   `projects.json` und `budget.json` aus ZEP aktualisiert; **Restbudget** in Vorgangsauswahl,
