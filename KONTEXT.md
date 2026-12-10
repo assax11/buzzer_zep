@@ -81,7 +81,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Minimum aus Vorgangs- und Projektrest (`scope`). `Picker.open(badge=…)` = rechte Spalte
   (Farbe nicht in markierter Zeile; Breite per Schriftmessung, Textspalte füllt den Rest per
   `<Configure>` – feste Breiten ließen die Spalte unter Windows-Skalierung aus dem Bild rutschen).
-  Anzeige „Rest x h von y h“. Projektauswahl: `project_budget()` – ein Vorgang = dessen Budget,
+  Auswahllisten: farbige Kästchen „xx von yy h“ (kleinere Schrift, grün/gelb/rot, grau bei ausgeblendet) –
+  `tk.Label` über Spalte c, positioniert per `tree.bbox` (`Picker.place_pills`, nach Scrollen/Größe),
+  da Treeview Zellen nicht einzeln färben kann. Übersicht/Beenden-Popup: „Rest x h von y h“. Projektauswahl: `project_budget()` – ein Vorgang = dessen Budget,
   mehrere = „Σ“ Summe der eingeblendeten Vorgänge mit eigenem Budget (`own`), gedeckelt durch den
   Projektrest (`proj`); ein aufgebrauchter Einzelvorgang färbt die Zeile mind. gelb. `budget_level`: rot ≤ 0, gelb unter 10 % des Plans (mind. 8 h, max. 40 h).
   `Picker.open(warn=…)` = roter/gelber Hinweis oben in der Vorgangsauswahl (`App.budget_warning`).

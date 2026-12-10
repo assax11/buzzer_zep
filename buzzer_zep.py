@@ -459,14 +459,12 @@ class Picker:
         if two_cols:
             tree.column("a", width=185, minwidth=120, stretch=False, anchor="w")
         tree.column("b", width=720, minwidth=200 if self.badge else 300, stretch=True, anchor="w")
-        if self.badge:                           # Breite nach längstem Budget-Text (skaliert mit der Schrift)
+        if self.badge:                           # Spalte für die Budget-Kästchen (Breite nach Text)
             import tkinter.font as tkfont
-            fnt = tkfont.Font(root=self.root, font=self.FONT)
+            fnt = tkfont.Font(root=self.root, font=self.FONT_PILL)
             texts = [b[0] for b in (self.badge(v) for _, v, _ in self.items if isinstance(v, dict)) if b]
-            bw = max([fnt.measure(t + "    ") for t in texts] + [fnt.measure("Rest 00,00 h")])
+            bw = max([fnt.measure(t) for t in texts] + [fnt.measure("00 von 00 h")]) + 40
             tree.column("c", width=bw, minwidth=bw, stretch=False, anchor="e")
-        tree.tag_configure("over", foreground=BUDGET_COLORS["over"])
-        tree.tag_configure("low", foreground=BUDGET_COLORS["low"])
         tree.tag_configure("odd", background="#f4f7f4")
         tree.tag_configure("action", foreground="#5f6b5f")
         tree.tag_configure("off", foreground="#b3bab3")
@@ -488,16 +486,15 @@ class Picker:
                 main = ("  " + c,)
             bdg = self.badge(v) if self.badge and isinstance(v, dict) else None
             if self.badge:
-                main += ((bdg[0] + "  ") if bdg else "",)
+                main += ("",)                    # Inhalt = farbiges Kästchen darüber (siehe place_pills)
             icon = {True: self.eye_on, False: self.eye_off}.get(chk) if self.has_chk else None
             tags = ["odd"] if n % 2 else []
             if chk is False:
                 tags.append("off")
             elif not isinstance(v, dict):
                 tags.append("action")
-            elif bdg and bdg[1] in ("over", "low"):
-                tags.append(bdg[1])
-                self.row_level[iid] = bdg[1]
+            if bdg:
+                self.row_level[iid] = (bdg[0], "off" if chk is False else bdg[1])
             if icon is not None:
                 tree.insert("", "end", iid=iid, values=main, tags=tags, image=icon)
             else:
@@ -507,7 +504,23 @@ class Picker:
 
         vsb = ttk.Scrollbar(self.frame, orient="vertical", command=tree.yview)
         hsb = ttk.Scrollbar(self.frame, orient="horizontal", command=tree.xview)
-        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        # Budget: kleine farbige Kästchen über der Spalte c (Treeview kann Zellen nicht einzeln färben)
+        self.pills = {}
+        for iid, (text, lvl) in self.row_level.items():
+            bg, fg = self.PILL_COLORS[lvl]
+            lab = self.tk.Label(tree, text=text, font=self.FONT_PILL, bg=bg, fg=fg, padx=8, pady=1)
+            lab.bind("<Button-1>", lambda ev, iid=iid: self._pill_click(iid, False))
+            lab.bind("<Double-1>", lambda ev, iid=iid: self._pill_click(iid, True))
+            self.pills[iid] = lab
+
+        def ysc(*a):
+            vsb.set(*a)
+            self.place_pills()
+
+        def xsc(*a):
+            hsb.set(*a)
+            self.place_pills()
+        tree.configure(yscrollcommand=ysc, xscrollcommand=xsc)
         tree.grid(row=0, column=0, sticky="nsew")
         if len(order) > rows:
             vsb.grid(row=0, column=1, sticky="ns")
@@ -524,6 +537,7 @@ class Picker:
                     used = sum(int(tree.column(c, "width")) for c in ("#0",) + cols if c != "b") \
                         if self.has_chk else sum(int(tree.column(c, "width")) for c in cols if c != "b")
                     tree.column("b", width=max(200, w - used - 4))
+                tree.after_idle(self.place_pills)
             tree.bind("<Configure>", fit, add="+")
         tree.bind("<Button-1>", self.on_click)
         tree.bind("<Double-1>", self.on_double)
@@ -539,6 +553,30 @@ class Picker:
         else:
             self.select(preselect)
 
+    FONT_PILL = ("Helvetica", 12)
+    PILL_COLORS = {"ok": ("#e8f5e9", "#2e7d32"), "low": ("#fff3c4", "#8a5a00"),
+                   "over": ("#ffebee", "#c62828"), "off": ("#f0f2f0", "#b3bab3")}
+
+    def place_pills(self):
+        """Budget-Kästchen an die sichtbaren Zeilen der Spalte c setzen (nach Scrollen/Größe)."""
+        tree = self.tree
+        if not getattr(self, "pills", None) or tree is None or not tree.winfo_exists():
+            return
+        for iid, lab in self.pills.items():
+            bb = tree.bbox(iid, "c")
+            if not bb:
+                lab.place_forget()
+                continue
+            x, y, w, h = bb
+            lab.place(x=x + w - lab.winfo_reqwidth() - 12, y=y + (h - lab.winfo_reqheight()) // 2)
+
+    def _pill_click(self, iid, double):
+        if self.selectable(iid):
+            self._select_iid(iid)
+            if double:
+                self.confirm()
+        return "break"
+
     def reveal(self):
         """Liste ganz oben beginnen lassen und nur so weit scrollen, dass die Auswahl gerade
         sichtbar wird. (Vor dem Anzeigen kennt die Liste ihre Höhe nicht und würde die Auswahl
@@ -550,6 +588,7 @@ class Picker:
         sel = self.tree.selection()
         if sel:
             self.tree.see(sel[0])
+        self.place_pills()
 
     # Auge (eingeblendet) / durchgestrichenes Auge (ausgeblendet), 28x18 PNG
     EYE_ON = "iVBORw0KGgoAAAANSUhEUgAAABwAAAASCAYAAABIB77kAAADDklEQVR4nL1VQWskRRT+XnVVjzPx4MXAnteDiiI6sAfB1GYynWQTh12EwZOQBf0HGg8i5Ry8uDnsXWEFTzIguySzSaYnDbUBDwujiKIe3LMQLx6SHqerp56H6dZxYXdAlryiLlXfq++979WrAuaYMUZoreU8nNZaGmPEPBw9jggAOp2OL9fW19efzVV+0XuvAEAI4aSTDw4ODv54nN88QtJaB9baHACaV5svCy/e8fAtQeL5MAz/9WIgyzJ49r8KiF0v/FeDO4MfAaDdbgfdbtdPUY8gNMaIMrLGeuPFQAWfKaU2QUA2zh4wOCGm7xk8njpThYlfJVAjrIQXwYBzrjdxk+3kIPn54TP/Q1hENImiaIGr/KEK1Mcud2Ni+pyYvuj3+j88Sn4AWN1cfYWJ32Xi95RUFefcJzSmnTiOz8qz/yEsF/Sqfi58Kvy6Wq2+NkpHt0QmPjo8PPx9Jjheaa1cDSjYAIAJT+4e7R7dKfcAYG1t7YIP/afVWvX6aDT6Lvsre9v27W8lB5UpLzWXXqg+Xf0WjGe899fj3fhLYHr7AMBam69srtwIK+H7zNOyEBGycbZz1Dv6YBYHAFEr2hJC3ALhz9Hp6PV7g3u/GGMEAaDmleZLsiIHDBbOubeSXnKstZbWWt9ut6nb7U6iN6MrMpR3XebyWSlVqGSe5RvxXrxfZMFaa2GtzRubjTeUUt8QyOfjvDnYH/wkABAEbjJzkJ6ll5Jeclyv11URqT85OaFCvmtglMWXxQQYfsKTawBQYL21Nq/X6yrpJcfpWXqJmQMI3ARAwhgDno65Tft/jcGCwTDGQHQ6HQ4QbAsSrrZQu7+8sbw0HA5dUROxuLjIABBQcBuEMqi8mABBBBTcBoACK7TWcjgcuuWN5aXaQu2+IOECBNudToeFMYb6vf4wPU0vA5ChCm3UirZmJdVay3gv3s/G2Y4KlZRKSqmkVKGS2Tjbiffifa21nJU0akVboQotAJmeppf7vf7QGEPn3xalzufa+KWd69M2Y+f3eD+cLfDkv6e59qQ/4L8BVa8mgRO1g94AAAAASUVORK5CYII="
@@ -619,12 +658,6 @@ class Picker:
                     self.tree.item(old, image=self.eye_on)
             if iid in self.row_item and self.items[self.row_item[iid]][2] is True:
                 self.tree.item(iid, image=self.eye_sel)
-        for old in self.tree.selection():       # Budget-Farbe nur außerhalb der Markierung
-            lvl = self.row_level.get(old)
-            if lvl and lvl not in self.tree.item(old, "tags"):
-                self.tree.item(old, tags=list(self.tree.item(old, "tags")) + [lvl])
-        if self.row_level.get(iid):
-            self.tree.item(iid, tags=[t for t in self.tree.item(iid, "tags") if t not in ("over", "low")])
         self.tree.selection_set(iid)
         self.tree.focus(iid)
         self.tree.see(iid)
@@ -1677,6 +1710,17 @@ def budget_level(b, rest=None):
     rest = b["rest"] if rest is None else rest
     low = max(BUDGET_LOW_H, min(0.1 * (b.get("plan") or 0), BUDGET_LOW_MAX_H))
     return "over" if rest <= 0.005 else "low" if rest < low else "ok"
+
+
+def fmt_num(h):
+    """1584.5 -> '1.584,5'; 1864 -> '1.864'; -0.75 -> '−0,75'"""
+    t = f"{abs(h):,.2f}".rstrip("0").rstrip(".").replace(",", "_").replace(".", ",").replace("_", ".")
+    return ("−" if h < -0.004 else "") + t
+
+
+def fmt_short(b):
+    """Kurzform für die Auswahllisten: 'xx von yy h'"""
+    return f"{fmt_num(b['rest'])} von {fmt_num(b['plan'])} h"
 
 
 def fmt_rest(b):
@@ -3441,7 +3485,7 @@ class App:
             lvl = budget_level(b)
             if lvl == "ok" and b.get("warn"):
                 lvl = "low"                      # ein einzelner Vorgang ist schon aufgebraucht
-            return ("Σ " if b.get("sum") else "") + fmt_rest(b), lvl
+            return fmt_short(b), lvl
         self.picker.open("Projekt wählen", items, pre, self.chose_project, geo_key="picker_project",
                          on_toggle=self.toggle_project,
                          badge=badge if any(badge(p) for p in self.projects) else None)
@@ -3463,7 +3507,7 @@ class App:
 
         def badge(t):                            # Restbudget rechts neben dem Vorgang
             b = budgets.get(str(t.get("id")))
-            return (fmt_rest(b), budget_level(b)) if b else None
+            return (fmt_short(b), budget_level(b)) if b else None
         if fetched and any(str(t["id"]) in budgets for t in tasks):
             desc += f"\nRestbudget laut ZEP vom {fetched:%d.%m. %H:%M}, abzüglich noch nicht übertragener Buchungen"
         self.picker.open("Vorgang wählen", items, pre, lambda t: self.chose_task(p, t), geo_key="picker_task",
