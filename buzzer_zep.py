@@ -1340,8 +1340,10 @@ def parse_ref(ref):
 def plan_zep(pending, all_bookings, arrange):
     """Übertragsplan aus den anstehenden Zeilen (load_bookings(include_deleted=True)).
     Reihenfolge je Tag: löschen, ändern, neu – so entstehen keine Überschneidungen.
-    arrange = neue Buchungen pro Tag lückenlos hintereinander (Dauer bleibt; Start = erste
-    Buchung, vor 06:00 -> 08:00; hinter bereits in ZEP stehenden Buchungen des Tages).
+    arrange = Überschneidungen vermeiden (Dauer bleibt): Eine neue Buchung behält ihre Uhrzeit,
+    solange sie sich mit nichts überschneidet, was danach in ZEP steht (erledigte/geänderte Buchungen
+    des Tages und schon eingeplante neue). Sonst rückt sie in die nächstgelegene passende Lücke –
+    direkt vor oder hinter den Block, mit dem sie kollidiert (Start vor 06:00 -> 08:00).
     Gibt (plan, fehler) zurück; plan-Einträge: op, bk, date, from, to (Minuten), ref."""
     order = {"delete": 0, "update": 1, "create": 2}
     by_day = {}
@@ -1351,22 +1353,31 @@ def plan_zep(pending, all_bookings, arrange):
     plan, errors = [], []
     for d, items in sorted(by_day.items()):
         items.sort(key=lambda x: (order[x["op"]], x["from"]))
-        # Ende der Buchungen, die nach dem Abgleich in ZEP stehen (erledigt oder geändert)
-        kept = [hm_to_min(x["to"], end=True) for x in all_bookings
+        # belegte Zeiten nach dem Abgleich: erledigte und geänderte Buchungen des Tages
+        busy = [(hm_to_min(x["from"]), hm_to_min(x["to"], end=True)) for x in all_bookings
                 if x["date"] == d and x["op"] in (None, "update")]
-        cur = None
         for bk in items:
             raw = bk["raw"]
             f, t = hm_to_min(bk["from"]), hm_to_min(bk["to"], end=True)
             if bk["op"] == "create" and arrange:
-                if cur is None:
-                    cur = f if f >= 360 else 480
-                    if kept:
-                        cur = max(cur, max(kept))
-                f, t = cur, cur + (t - f)
-                cur = t
+                dur = t - f
+                f = f if f >= 360 else 480
+
+                def slide(s, later):             # vor bzw. hinter kollidierende Blöcke rücken
+                    moved = True
+                    while moved and s >= 0:
+                        moved = False
+                        for b0, b1 in busy:
+                            if b0 < s + dur and s < b1:
+                                s, moved = (b1 if later else b0 - dur), True
+                    return s
+                after, before = slide(f, True), slide(f, False)
+                # nächstgelegene freie Lücke (bei Gleichstand später)
+                f = before if before >= 360 and f - before < after - f else after
+                t = f + dur
+                busy.append((f, t))
             if t > 1440:
-                errors.append(f"{d:%d.%m.} – lückenlos angeordnet ginge es über Mitternacht hinaus.")
+                errors.append(f"{d:%d.%m.} – ohne Überschneidung ginge es über Mitternacht hinaus.")
             if bk["op"] != "delete" and (not raw.get("project_id") or not raw.get("project_task_id")):
                 errors.append(f"{d:%d.%m.} {bk['from']} – Projekt/Vorgang ohne ZEP-ID.")
             plan.append({"op": bk["op"], "bk": bk, "date": d, "from": f, "to": t, "ref": bk["ref"]})
@@ -2076,7 +2087,7 @@ class ZepDialog:
             if self.running:
                 return
             self.arrange = not self.arrange
-        self.cb.configure(text=("☑" if self.arrange else "☐") + "  pro Tag lückenlos anordnen (Dauer bleibt)",
+        self.cb.configure(text=("☑" if self.arrange else "☐") + "  Überschneidungen vermeiden (Dauer bleibt)",
                           fg="#1b1b1b")
         if redraw:
             self.refresh()
@@ -2184,7 +2195,7 @@ class ZepDialog:
         info = f"{', '.join(x for x in parts if x)} – an {days} Tag{'en' if days != 1 else ''}."
         if self.arrange and any(x["op"] == "create" and min_to_hm(x["from"]) != x["bk"]["from"]
                                 for x in self.plan):
-            info += "  Blau = Uhrzeit wird durch das Anordnen verschoben."
+            info += "  Blau = Uhrzeit wird wegen einer Überschneidung verschoben."
         if errors:
             self.say("⚠  " + "  ".join(sorted(set(errors))), "#c62828")
             self.enable(False)

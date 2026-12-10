@@ -41,7 +41,10 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Löschen per kleinem ✕ mit Zeilenmarkierung und Frage „Wollen Sie den markierten Eintrag wirklich löschen?“;
   Bearbeiten: Von/Bis ↔ Dauer synchron.
 - ZEP-Sync: Zeitraum wählbar (Default erster bis letzter offener Tag, nur Datum); Option
-  **„Lückenlos anordnen“** (nur die Dauer zählt; pro Tag hintereinander ab erster Buchung, vor 06:00 → 08:00).
+  **„Überschneidungen vermeiden“** (früher „lückenlos anordnen“; nur die Dauer zählt): neue Buchung behält
+  ihre Uhrzeit, solange sie nichts in ZEP überschneidet; sonst nächstgelegene passende Lücke direkt vor/hinter
+  dem kollidierenden Block (nicht vor 06:00; Start vor 06:00 → 08:00). Seit 10.12. – vorher wurde alles
+  hinter die letzte ZEP-Buchung des Tages gehängt (nachgetragene 09:15-Buchung landete bei 16:45).
   Geänderte und gelöschte Zeilen ebenfalls synchronisieren; gelöschte bleiben bis zum Sync
   durchgestrichen/grau mit rotem ⇪ sichtbar (↺ wiederherstellen).
 - Restbudget (10.12.): auf dem Vorgang in h – bei der Vorgangsauswahl und in der Tagesübersicht.

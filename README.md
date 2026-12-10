@@ -15,7 +15,7 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   Datum, Von/Bis/Dauer – rechnen sich gegenseitig nach –, Einsatzort, Bemerkung);
   „＋ Buchung hinzufügen“ für Nachträge; ✕ = löschen
 - **An ZEP übertragen (Übersicht, „⇪ An ZEP“):** Zeitraum wählen (vorbelegt mit erstem bis letztem
-  offenen Tag), Vorschau, optional pro Tag lückenlos anordnen (Dauer bleibt). Das Programm bucht
+  offenen Tag), Vorschau, optional Überschneidungen vermeiden (Uhrzeit bleibt, solange frei; sonst nächste passende Lücke; Dauer bleibt). Das Programm bucht
   über die ZEP-Weboberfläche in einem eigenen Browserfenster (Edge unter Windows, Chrome auf dem Mac),
   markiert übertragene Buchungen in `buchungen.csv` (Spalte `zep`) und zeigt sie mit ✓.
   „Nur als übertragen markieren“ für Buchungen, die schon in ZEP stehen. Kein API-Token nötig;
