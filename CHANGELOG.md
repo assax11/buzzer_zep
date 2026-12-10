@@ -1,0 +1,49 @@
+# Changelog
+
+## Release 0.7 – 10.12.2026
+
+Änderungen seit Release 0.6.
+
+### Neu: Restbudget aus ZEP
+- Plan- und Ist-Stunden je Vorgang und Gesamtprojekt werden aus ZEP gelesen (Projektseite,
+  Abschnitt „Vorgänge“; Ist = alle Mitarbeiter) und in `budget.json` gespeichert.
+- **Restbudget** = Plan − Ist − eigene, noch nicht übertragene Buchungen. Hat ein Vorgang kein
+  eigenes Budget oder ist das Gesamtprojekt knapper, zählt der Projektrest.
+- Anzeige als farbiges Kästchen „xx von yy h“ in **Projekt- und Vorgangsauswahl**
+  (grün = ok, gelb = knapp, rot = aufgebraucht, grau = ausgeblendet). In der Projektauswahl
+  bei mehreren Vorgängen die Summe der eingeblendeten Vorgänge.
+- „Knapp“ = weniger als 10 % des Plans übrig (mindestens 8 h, höchstens 40 h).
+- **Warnhinweis** oben in der Vorgangsauswahl, wenn ein Budget knapp oder aufgebraucht ist.
+- **Tagesübersicht:** Restbudget der Vorgänge des Tages unter jeder Projektüberschrift.
+- **Beenden-Popup:** Restbudget vor und nach der Buchung; roter Hinweis, wenn die Buchung das
+  Budget übersteigt (ZEP lehnt sie bei „Überbuchung verhindert“ ab).
+
+### Neu: Automatischer Projektabgleich
+- Buchbare Projekte und unterste Vorgänge werden aus dem ZEP-Dialog „Projektzeit erfassen“ gelesen
+  und mit `projects.json` abgeglichen: neue kommen dazu, nicht mehr buchbare fallen weg,
+  Namen/Pfade werden aktualisiert. Ausgeblendete Einträge, eigene Labels und Tätigkeiten bleiben.
+- Für neue Vorgänge wird die in ZEP voreingestellte Tätigkeit übernommen.
+- Sicherung vor dem Abgleich: `backup/projects_JJJJ-MM-TT.json`.
+
+### ZEP-Übertrag
+- Checkbox **„Projekte und Budgets aktualisieren“**: beim ersten Übertrag des Tages angehakt,
+  danach nicht mehr. Steht nichts zum Übertragen an, holt der Knopf
+  „⟳ Projekte & Budgets aktualisieren“ nur diese Daten.
+- **„Überschneidungen vermeiden“** (ersetzt „pro Tag lückenlos anordnen“): Neue Buchungen behalten
+  ihre Uhrzeit, solange sie nichts in ZEP überschneiden. Sonst rücken sie in die nächstgelegene
+  passende Lücke direkt vor oder hinter dem kollidierenden Block (nicht vor 06:00).
+  Behebt: Nachgetragene Buchungen landeten bisher am Tagesende.
+- Unerwartete Fehler beim Ausfüllen in ZEP brechen nicht mehr den ganzen Browserlauf ab; die
+  Budgets werden trotzdem aktualisiert.
+
+### Tagesübersicht
+- **Zeitleiste:** Tooltip über einem Block mit von–bis, Dauer, Projekt/Vorgang und Bemerkung.
+- **Klick auf einen Block** markiert die zugehörige Zeile in der Tabelle und scrollt sie ins Bild.
+
+### Sonstiges
+- `KONTEXT.md` als Übergabe-Zusammenfassung (Anforderungen, Code-Aufbau, ZEP-Details).
+- README aktualisiert; `budget.json` in `.gitignore`.
+
+## Release 0.6 – 04.12.2026
+
+- Backup, Editierfunktion und ZEP-Übertrag.

@@ -101,3 +101,5 @@ Löschen, ZEP-Abgleich), wird der bisherige Stand nach `backup/` kopiert. Der Or
 angelegt. Es bleiben die letzten `backup_keep` Sicherungen erhalten (Standard 10, `0` = aus), also
 die letzten 10 Tage mit Änderungen. Zurückholen: gewünschte Datei als `buchungen.csv` zurückkopieren
 (Programm vorher beenden).
+
+Änderungen je Release: siehe [CHANGELOG.md](CHANGELOG.md).
