@@ -25,6 +25,7 @@ Dateien im Skriptordner:
   buchungen.csv    gesammelte Buchungen (Excel-tauglich, Trennzeichen ';')
   state.json       laufende Erfassung (übersteht Neustart/Absturz)
   last.json        zuletzt gewähltes Projekt/Vorgang und Ende der letzten Buchung
+  budget.json      Plan-/Ist-Stunden je Vorgang aus ZEP (wird bei „An ZEP“ aktualisiert)
 
 Voraussetzungen:  pip install mido python-rtmidi   (+ tkinter für die Popups)
 Die originale timeBuzzer-App sollte beendet sein.
@@ -51,6 +52,8 @@ CONFIG_FILE = BASE / "config.json"
 PROJECTS_FILE = BASE / "projects.json"
 STATE_FILE = BASE / "state.json"
 LAST_FILE = BASE / "last.json"         # zuletzt gewähltes Projekt/Vorgang (Vorauswahl)
+BUDGET_FILE = BASE / "budget.json"     # Plan-/Ist-Stunden je Vorgang (aus ZEP, beim Abgleich)
+BUDGET_LOW_H = 8                       # Restbudget darunter = gelb markiert
 CSV_FILE = BASE / "buchungen.csv"
 BACKUP_DIR = BASE / "backup"          # tägliche Sicherungen von buchungen.csv
 BACKUP_KEEP = 10                      # Anzahl Sicherungen (config "backup_keep", 0 = aus)
@@ -281,6 +284,7 @@ class Picker:
         self.win = self.tree = self.entry = None
         self.items, self.callback, self.last_activity = [], None, 0.0
         self.entry_text = ""
+        self.badge, self.row_level = None, {}
         st = ttk.Style(root)
         st.theme_use("clam")
         st.configure("Picker.Treeview", font=self.FONT, rowheight=44, borderwidth=0,
@@ -294,7 +298,7 @@ class Picker:
 
     def open(self, title, items, preselect, callback, info=None, entry=None, subtitle=None,
              on_toggle=None, fields=None, validate=None, on_fields=None, error_items=None, note_warn=None,
-             geo_key=None, visual=None):
+             geo_key=None, visual=None, badge=None):
         """items: Liste (Spalten, Wert); Spalten = str oder (links, rechts).
         info: Liste (Bezeichnung, Text) für den Übersichtsblock.
         entry: Vorbelegung für ein Textfeld (None = kein Textfeld).
@@ -305,9 +309,12 @@ class Picker:
         on_fields(werte) wird bei jeder Eingabe aufgerufen (z. B. um Texte zu aktualisieren).
         error_items: Optionen, die statt items angezeigt werden, solange die Eingabe ungültig ist
         (ihre Werte werden ohne Prüfung bestätigt).
-        geo_key: unter diesem Namen Größe/Position merken (None = immer zentriert, Standardgröße)."""
+        geo_key: unter diesem Namen Größe/Position merken (None = immer zentriert, Standardgröße).
+        badge(wert) -> (text, stufe) oder None: rechte Spalte, z. B. Restbudget; stufe 'over' = rot,
+        'low' = gelb (nicht in der markierten Zeile, damit sie lesbar bleibt)."""
         tk = self.tk
         self.close()
+        self.badge = badge
         w = tk.Toplevel(self.root, bg="#f6f7f6")
         w.title("timeBuzzer")
         w.attributes("-topmost", True)
@@ -433,7 +440,7 @@ class Picker:
         hidden = [i for i, it in enumerate(self.items) if it[2] is False]
         order = active + ([None] + hidden if hidden else [])
 
-        cols = ("a", "b") if two_cols else ("b",)
+        cols = (("a", "b") if two_cols else ("b",)) + (("c",) if self.badge else ())
         rows = min(10, max(2, len(order)))
         # Mit Augen-Symbol: Baumspalte #0 trägt das Bild (Datenspalten können keine Bilder)
         tree = ttk.Treeview(self.frame, columns=cols, show="tree" if self.has_chk else "",
@@ -444,16 +451,21 @@ class Picker:
         if two_cols:
             tree.column("a", width=185, minwidth=120, stretch=False, anchor="w")
         tree.column("b", width=720, minwidth=300, stretch=True, anchor="w")
+        if self.badge:
+            tree.column("c", width=190, minwidth=140, stretch=False, anchor="e")
+        tree.tag_configure("over", foreground=BUDGET_COLORS["over"])
+        tree.tag_configure("low", foreground=BUDGET_COLORS["low"])
         tree.tag_configure("odd", background="#f4f7f4")
         tree.tag_configure("action", foreground="#5f6b5f")
         tree.tag_configure("off", foreground="#b3bab3")
         tree.tag_configure("sep", foreground="#9aa39a", background="#ffffff")
 
-        self.order, self.row_item = [], {}
+        self.order, self.row_item, self.row_level = [], {}, {}
         for n, i in enumerate(order):
             iid = f"r{n}"
             if i is None:
-                vals = (("",) if two_cols else ()) + ("──────────  ausgeblendet  ──────────",)
+                vals = (("",) if two_cols else ()) + ("──────────  ausgeblendet  ──────────",) + \
+                       (("",) if self.badge else ())
                 tree.insert("", "end", iid=iid, values=vals, tags=["sep"])
                 self.order.append(iid)
                 continue
@@ -462,12 +474,18 @@ class Picker:
                 main = ("  " + c[0], c[1]) if isinstance(c, tuple) else ("", "  " + c)
             else:
                 main = ("  " + c,)
+            bdg = self.badge(v) if self.badge and isinstance(v, dict) else None
+            if self.badge:
+                main += ((bdg[0] + "  ") if bdg else "",)
             icon = {True: self.eye_on, False: self.eye_off}.get(chk) if self.has_chk else None
             tags = ["odd"] if n % 2 else []
             if chk is False:
                 tags.append("off")
             elif not isinstance(v, dict):
                 tags.append("action")
+            elif bdg and bdg[1] in ("over", "low"):
+                tags.append(bdg[1])
+                self.row_level[iid] = bdg[1]
             if icon is not None:
                 tree.insert("", "end", iid=iid, values=main, tags=tags, image=icon)
             else:
@@ -482,7 +500,7 @@ class Picker:
         if len(order) > rows:
             vsb.grid(row=0, column=1, sticky="ns")
         longest = max(len(c if isinstance(c, str) else c[1]) for c, _, _ in self.items)
-        if two_cols or longest > 60:
+        if two_cols or longest > (45 if self.badge else 60):
             hsb.grid(row=1, column=0, sticky="ew")
         self.frame.rowconfigure(0, weight=1)
         self.frame.columnconfigure(0, weight=1)
@@ -581,6 +599,12 @@ class Picker:
                     self.tree.item(old, image=self.eye_on)
             if iid in self.row_item and self.items[self.row_item[iid]][2] is True:
                 self.tree.item(iid, image=self.eye_sel)
+        for old in self.tree.selection():       # Budget-Farbe nur außerhalb der Markierung
+            lvl = self.row_level.get(old)
+            if lvl and lvl not in self.tree.item(old, "tags"):
+                self.tree.item(old, tags=list(self.tree.item(old, "tags")) + [lvl])
+        if self.row_level.get(iid):
+            self.tree.item(iid, tags=[t for t in self.tree.item(iid, "tags") if t not in ("over", "low")])
         self.tree.selection_set(iid)
         self.tree.focus(iid)
         self.tree.see(iid)
@@ -673,7 +697,7 @@ class Picker:
         self.items[idx] = (text, v, chk)
         iid = next(k for k, i in self.row_item.items() if i == idx)
         vals = list(self.tree.item(iid, "values"))
-        vals[-1] = "  " + text
+        vals[-2 if self.badge else -1] = "  " + text
         self.tree.item(iid, values=vals)
 
     def _finish(self, value):
@@ -1374,13 +1398,255 @@ ZEP_ERROR_JS = """() => {
 }"""
 
 
+# Liest im offenen Dialog „Projektzeit erfassen“ alle buchbaren Projekte und ihre untersten
+# Vorgänge (mit Pfad) aus. Für noch unbekannte Vorgänge wird die in ZEP voreingestellte
+# Tätigkeit gelesen. Ändert nichts – der Dialog wird danach mit Abbrechen geschlossen.
+ZEP_STRUCT_JS = """async (known) => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const F = () => document.forms.PopupProjektzeitFormMgr;
+  const el = n => { const f = F(); return f && (f[n] || f['popup' + n] || f['popup_' + n]); };
+  const waitFor = async (c, ms = 8000) => { let t = 0; while (t < ms && !c()) { await sleep(100); t += 100; } await sleep(150); return c(); };
+  const acts = {};
+  for (const o of el('taetigkeit').options)
+    if (o.value) acts[o.value] = o.text.trim().replace(/^\\S+\\s*\\(/, '').replace(/\\)$/, '');
+  const projects = [];
+  const plist = [...el('projektId').options].filter(o => o.value).map(o => ({id: o.value, name: o.text.trim()}));
+  for (const p of plist) {
+    if (el('projektId').value !== p.id) {
+      const old = F();
+      el('projektId').value = p.id; zepFormElement(el('projektId')).refreshForm();
+      if (!await waitFor(() => F() && F() !== old && el('projektId').value === p.id))
+        return {error: 'Vorgänge von ' + p.name + ' nicht geladen'};
+    }
+    const opts = [...el('vorgangId').options].filter(o => o.value);
+    const name = {}; opts.forEach(o => name[o.value] = o.text.trim());
+    const tasks = [];
+    for (const o of opts) {
+      if (!/treetable_leaf/.test(o.dataset.indentImages || '')) continue;     // nur unterste Ebene
+      const parents = (o.dataset.parentIds || '').split(',').filter(x => x && x !== '_root').reverse();
+      const t = {id: Number(o.value), name: o.text.trim(), path: parents.map(x => name[x] || x).join(' / ')};
+      if (!known.includes(t.id)) {
+        const old = F();
+        el('vorgangId').value = o.value; zepFormElement(el('vorgangId')).refreshForm();
+        await waitFor(() => F() && F() !== old && el('vorgangId').value === o.value, 4000);
+        t.act = el('taetigkeit').value;
+      }
+      tasks.push(t);
+    }
+    projects.push({id: Number(p.id), name: p.name, tasks});
+  }
+  return {activities: acts, projects};
+}"""
+
+# Liest je Projekt die Vorgangstabelle der Projektseite (Plan- und Ist-Stunden aller Mitarbeiter).
+ZEP_BUDGET_JS = """async (pids) => {
+  const out = {};
+  for (const pid of pids) {
+    try {
+      const r = await fetch('index.php?menu=ProjektVerwaltungMgr&modelContentMenu=true&contentModelId=' + pid,
+                            {credentials: 'include'});
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const t = doc.querySelector('table[id^="htmltable_ProjektVorgaengeTableMgr"]');
+      if (!t) { out[pid] = {error: 'keine Vorgangstabelle'}; continue; }
+      const q = (row, c) => { const x = row.querySelector('.col-' + c); return x ? x.textContent.replace(/\\s+/g, ' ').trim() : ''; };
+      out[pid] = [...t.querySelectorAll('tbody tr')].map(row => ({
+        id: q(row, 'rowid'), kurz: q(row, 'tree'), bez: q(row, 'bezeichnung'),
+        plan: q(row, 'planStunden'), ist: q(row, 'istStunden')}));
+    } catch (e) { out[pid] = {error: String(e)}; }
+  }
+  return out;
+}"""
+
+
+def parse_num(text):
+    """'1.234,50' -> 1234.5; leer/unlesbar -> None"""
+    t = (text or "").replace("\xa0", "").replace(" ", "").replace(".", "").replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def build_budget(pages, old=None):
+    """Ergebnis von ZEP_BUDGET_JS -> Inhalt von budget.json: tasks[Vorgangs-ID] = {plan, ist, pid, name},
+    projects[Projekt-ID] = {plan, ist} (Zeile „Gesamtprojekt“). Projekte, die diesmal nicht gelesen
+    wurden (ausgeblendet/Fehler), behalten ihren alten Stand. Gibt (budget, nicht_lesbare_ids) zurück."""
+    tasks, projects, failed, ok = {}, {}, [], set()
+    for pid, rows in (pages or {}).items():
+        if not isinstance(rows, list):
+            failed.append(str(pid))
+            continue
+        ok.add(str(pid))
+        for r in rows:
+            tid = str(r.get("id") or "").strip()
+            plan, ist = parse_num(r.get("plan")), parse_num(r.get("ist")) or 0.0
+            if not tid and r.get("kurz") == "Gesamtprojekt":
+                projects[str(pid)] = {"plan": plan, "ist": ist}
+                continue
+            if not tid.isdigit():
+                continue
+            name = r.get("kurz", "")
+            if r.get("bez"):
+                name += f" ({r['bez']})"
+            tasks[tid] = {"plan": plan, "ist": ist, "pid": str(pid), "name": name}
+    old = old or {}
+    for tid, t in (old.get("tasks") or {}).items():
+        if t.get("pid") not in ok and tid not in tasks:
+            tasks[tid] = t
+    for pid, p in (old.get("projects") or {}).items():
+        if pid not in ok:
+            projects[pid] = p
+    return {"fetched": datetime.now().isoformat(timespec="seconds"), "tasks": tasks,
+            "projects": projects}, failed
+
+
+def merge_projects(data, zep, default_act="10"):
+    """Projekte/Vorgänge aus ZEP (ZEP_STRUCT_JS) in projects.json übernehmen: Reihenfolge und Namen
+    wie in ZEP, neue Einträge kommen dazu, nicht mehr buchbare fallen weg. Eigene Einstellungen
+    (hidden, label, default_activity) bleiben erhalten. Doppelte Vorgangsnamen bekommen wie bisher
+    ein Label „Name  ·  Pfad“. Ändert data und gibt die Änderungen als Texte zurück."""
+    def auto_label(name, path):
+        return f"{name}  ·  {path}"
+
+    old = {p["id"]: p for p in data.get("projects", [])}
+    changes, projects = [], []
+    for zp in zep["projects"]:
+        code = split_name(zp["name"])[0] or zp["name"]
+        p = old.get(zp["id"])
+        if p is None:
+            p = {"id": zp["id"], "name": zp["name"], "tasks": []}
+            changes.append(f"neues Projekt {code}")
+        elif p["name"] != zp["name"]:
+            changes.append(f"Projekt umbenannt: {code}")
+            p["name"] = zp["name"]
+        known = {t["id"]: t for t in p.get("tasks", [])}
+        count = {}
+        for zt in zp["tasks"]:
+            count[zt["name"]] = count.get(zt["name"], 0) + 1
+        tasks = []
+        for zt in zp["tasks"]:
+            path = zt.get("path") or ""
+            auto = auto_label(zt["name"], path) if count[zt["name"]] > 1 and path else None
+            t = known.get(zt["id"])
+            if t is None:
+                t = {"id": zt["id"], "name": zt["name"]}
+                if path:
+                    t["path"] = path
+                t["default_activity"] = str(zt.get("act") or default_act)
+                if auto:
+                    t["label"] = auto
+                changes.append(f"neuer Vorgang {code} / {auto or zt['name']}")
+            else:
+                was_auto = t.get("label") == auto_label(t["name"], t.get("path", ""))
+                if (t["name"], t.get("path", "")) != (zt["name"], path):
+                    changes.append(f"Vorgang geändert: {code} / {zt['name']}")
+                    t["name"] = zt["name"]
+                    if path:
+                        t["path"] = path
+                    else:
+                        t.pop("path", None)
+                if was_auto or (auto and not t.get("label")):
+                    if auto:
+                        t["label"] = auto
+                    else:
+                        t.pop("label", None)
+            tasks.append(t)
+        ids = {zt["id"] for zt in zp["tasks"]}
+        changes += [f"Vorgang entfällt: {code} / {t.get('label') or t['name']}"
+                    for tid, t in known.items() if tid not in ids]
+        p["tasks"] = tasks
+        projects.append(p)
+    ids = {zp["id"] for zp in zep["projects"]}
+    changes += [f"Projekt entfällt: {split_name(p['name'])[0] or p['name']}"
+                for pid, p in old.items() if pid not in ids]
+    data["projects"] = projects
+    if zep.get("activities"):
+        data["activities"] = zep["activities"]
+    return changes
+
+
+def backup_file(path, prefix):
+    """Tägliche Sicherung einer Datei (z. B. projects.json) in backup/, die letzten BACKUP_KEEP."""
+    if BACKUP_KEEP <= 0 or not path.exists():
+        return
+    target = BACKUP_DIR / f"{prefix}_{datetime.now():%Y-%m-%d}{path.suffix}"
+    if target.exists():
+        return
+    try:
+        BACKUP_DIR.mkdir(exist_ok=True)
+        shutil.copy2(path, target)
+        for f in sorted(BACKUP_DIR.glob(f"{prefix}_????-??-??{path.suffix}"))[:-BACKUP_KEEP]:
+            f.unlink()
+    except OSError as err:
+        log(f"⚠ Sicherung von {path.name} fehlgeschlagen: {err}")
+
+
+def ref_hours(ref):
+    if not ref:
+        return 0.0
+    _, rv, rb = parse_ref(ref)
+    return max(0, hm_to_min(rb, end=True) - hm_to_min(rv)) / 60
+
+
+def task_budgets(extra=None):
+    """Restbudget je Vorgang: Plan − Ist laut ZEP (Stand des letzten Abgleichs) − eigene, noch
+    nicht übertragene Änderungen (neu: +Dauer, geändert: +Differenz, gelöscht: −Dauer in ZEP).
+    Hat der Vorgang kein eigenes Budget oder ist das Gesamtprojekt knapper, zählt das Projektbudget
+    (scope 'project'). Gibt ({Vorgangs-ID: {plan, rest, scope}}, Abrufzeitpunkt) zurück;
+    Vorgänge ohne jedes Budget fehlen."""
+    b = load_json(BUDGET_FILE, {})
+    pend, pend_p = {}, {}
+    for bk in load_bookings(include_deleted=True)[0]:
+        tid = str(bk["raw"].get("project_task_id") or "")
+        if not bk["op"] or not tid:
+            continue
+        h = -ref_hours(bk["ref"]) if bk["op"] == "delete" else \
+            bk["hours"] - (ref_hours(bk["ref"]) if bk["op"] == "update" else 0)
+        pend[tid] = pend.get(tid, 0.0) + h
+        pid = str(bk["raw"].get("project_id") or "")
+        pend_p[pid] = pend_p.get(pid, 0.0) + h
+    tasks, projects = b.get("tasks") or {}, b.get("projects") or {}
+    for tid, h in (extra or {}).items():
+        pend[str(tid)] = pend.get(str(tid), 0.0) + h
+        pid = (tasks.get(str(tid)) or {}).get("pid")
+        if pid:
+            pend_p[pid] = pend_p.get(pid, 0.0) + h
+    out = {}
+    for tid, t in tasks.items():
+        cand = []
+        if t.get("plan") is not None:
+            cand.append({"plan": t["plan"], "rest": t["plan"] - t["ist"] - pend.get(tid, 0.0), "scope": "task"})
+        p = projects.get(t.get("pid"))
+        if p and p.get("plan") is not None:
+            cand.append({"plan": p["plan"], "rest": p["plan"] - p["ist"] - pend_p.get(t["pid"], 0.0),
+                         "scope": "project"})
+        if cand:
+            out[tid] = min(cand, key=lambda c: c["rest"])
+    fetched = datetime.fromisoformat(b["fetched"]) if b.get("fetched") else None
+    return out, fetched
+
+
+def budget_level(rest):
+    return "over" if rest <= 0.005 else "low" if rest < BUDGET_LOW_H else "ok"
+
+
+def fmt_rest(b):
+    """{rest, scope} -> 'Rest 12,50 h' bzw. 'Rest 0,25 h (Projekt)'"""
+    return f"Rest {fmt_h(b['rest']).replace('-', '−')}" + (" (Projekt)" if b.get("scope") == "project" else "")
+
+
+BUDGET_COLORS = {"over": "#c62828", "low": "#8a5a00", "ok": "#5f6b5f"}
+
+
 class ZepWorker(threading.Thread):
     """Arbeitet die Aufträge (neu/ändern/löschen) über die ZEP-Weboberfläche in einem eigenen
-    Browserfenster ab (Playwright). Meldet Fortschritt über eine Queue; die CSV ändert der Dialog."""
+    Browserfenster ab (Playwright). Meldet Fortschritt über eine Queue; die CSV ändert der Dialog.
+    Danach (auch ohne Aufträge) werden Projektliste und Budgets nur lesend aus ZEP geholt."""
 
-    def __init__(self, entries, cfg, q, stop):
+    def __init__(self, entries, cfg, q, stop, refresh=None):
         super().__init__(daemon=True)
         self.entries, self.cfg, self.q, self.stop = entries, cfg, q, stop
+        self.refresh = refresh                   # {known: [Vorgangs-IDs], skip: [...], pids: [...]}
         self.allow_delete = None                 # Text der erwarteten Lösch-Rückfrage
 
     def run(self):
@@ -1442,12 +1708,45 @@ class ZepWorker(threading.Thread):
                 err = {"create": self.create, "update": self.update, "delete": self.delete}[e["op"]](e)
             except self.PWTimeout:
                 err = "ZEP hat nicht rechtzeitig reagiert."
+            except Exception as ex:              # z. B. Skriptfehler im ZEP-Formular
+                err = f"Unerwarteter Fehler: {str(ex).splitlines()[0][:200]}"
             if err:
                 self.cancel()
+                self.refresh_data()
                 return self.q.put(("fail", i, err))
             self.q.put(("ok", i))
             page.wait_for_timeout(700)
+        self.refresh_data()
         self.q.put(("done", "fertig"))
+
+    def refresh_data(self):
+        """Projektliste (aus dem Dialog „Projektzeit erfassen“) und Budgets (Projektseiten) lesen.
+        Rein lesend; Fehler hier brechen nichts ab, es fehlt dann nur die Aktualisierung."""
+        if not self.refresh or self.stop.is_set():
+            return
+        page, struct, pages = self.page, None, None
+        self.q.put(("status", "Projekte und Budgets werden aus ZEP gelesen …"))
+        try:
+            self.cancel()
+            self.btn.click()
+            self.form.wait_for(state="visible", timeout=15000)
+            page.wait_for_timeout(500)
+            struct = page.evaluate(ZEP_STRUCT_JS, list(self.refresh.get("known", [])))
+            if struct.get("error"):
+                log(f"⚠ Projektliste aus ZEP: {struct['error']}")
+                struct = None
+        except Exception as e:
+            log(f"⚠ Projektliste aus ZEP nicht lesbar: {e}")
+            struct = None
+        finally:
+            self.cancel()
+        try:
+            skip = set(self.refresh.get("skip", []))
+            pids = [p["id"] for p in struct["projects"]] if struct else list(self.refresh.get("pids", []))
+            pages = page.evaluate(ZEP_BUDGET_JS, [p for p in pids if p not in skip])
+        except Exception as e:
+            log(f"⚠ Budgets aus ZEP nicht lesbar: {e}")
+        self.q.put(("data", struct, pages))
 
     # ---------- einzelne Aufträge
     def create(self, e):
@@ -1599,6 +1898,7 @@ class ZepDialog:
         import tkinter as tk
         self.ov, self.app, self.root = overview, overview.app, overview.root
         self.running, self.worker, self.rows = False, None, {}
+        self.refresh_only, self.data_note = False, ""
         self.q, self.stop_evt = queue.Queue(), threading.Event()
         today = datetime.now().date()
         pdates = [self.op_date(x) for x in load_bookings(include_deleted=True)[0] if x["op"]]
@@ -1715,8 +2015,8 @@ class ZepDialog:
         if not self.plan:
             tk.Label(inner, text="In diesem Zeitraum steht nichts zum Übertragen an.", font=Picker.FONT,
                      fg="#8a948a", bg="#ffffff", padx=24, pady=24).pack()
-            self.say("", None)
-            self.enable(False)
+            self.say("Projektliste und Restbudgets lassen sich trotzdem aus ZEP aktualisieren.", None)
+            self.enable(True, refresh_only=True)
             return
         r, day = 0, None
         for i, it in enumerate(self.plan):
@@ -1781,12 +2081,66 @@ class ZepDialog:
     def say(self, text, color):
         self.msg.configure(text=text, fg=color or "#5f6b5f")
 
-    def enable(self, on):
+    def enable(self, on, refresh_only=False):
+        """refresh_only: nichts zu übertragen – der Hauptknopf holt nur Projekte und Budgets."""
+        self.refresh_only = refresh_only
+        self.b_go.configure(text="  ⟳  Projekte & Budgets aktualisieren  " if refresh_only
+                            else "  ▶  Übertragen  ")
         for b, prim in ((self.b_go, True), (self.b_mark, False)):
-            b.configure(cursor="hand2" if on else "arrow",
-                        bg=(Picker.ACCENT if prim else "#e4e8e4") if on else "#d5dbd5",
-                        fg=("#ffffff" if prim else "#3b443b") if on else "#9aa39a")
+            act = on and (prim or not refresh_only)
+            b.configure(cursor="hand2" if act else "arrow",
+                        bg=(Picker.ACCENT if prim else "#e4e8e4") if act else "#d5dbd5",
+                        fg=("#ffffff" if prim else "#3b443b") if act else "#9aa39a")
         self.enabled = on
+
+    def refresh_params(self):
+        """Was der Browser neben dem Übertrag aus ZEP lesen soll (siehe ZepWorker.refresh_data)."""
+        ps = self.app.projects
+        return {"known": [t["id"] for p in ps for t in p.get("tasks", [])],
+                "skip": [p["id"] for p in ps if p.get("hidden")],
+                "pids": [p["id"] for p in ps if not p.get("hidden")]}
+
+    def apply_data(self, struct, pages):
+        """Ergebnis aus ZEP übernehmen: projects.json abgleichen, budget.json schreiben.
+        Gibt einen kurzen Text für die Statuszeile zurück."""
+        notes = []
+        if struct and struct.get("projects"):
+            try:
+                data = json.loads(json.dumps(self.app.data))
+                changes = merge_projects(data, struct, str(self.app.cfg["booking"].get("activity_id", "10")))
+                if data != self.app.data:
+                    backup_file(PROJECTS_FILE, "projects")
+                    save_json(PROJECTS_FILE, data)
+                    self.app.data.clear()
+                    self.app.data.update(data)
+                    self.app.projects = self.app.data["projects"]
+                for c in changes:
+                    log(f"⟳ projects.json: {c}")
+                if changes:
+                    shown = "; ".join(changes[:3]) + (f" und {len(changes) - 3} weitere" if len(changes) > 3 else "")
+                    notes.append(f"Projektliste: {shown}")
+                else:
+                    notes.append("Projektliste unverändert")
+            except (OSError, KeyError, TypeError) as e:
+                log(f"⚠ projects.json nicht aktualisiert: {e}")
+                notes.append("Projektliste nicht aktualisiert")
+        else:
+            notes.append("Projektliste nicht gelesen")
+        if pages:
+            try:
+                budget, failed = build_budget(pages, load_json(BUDGET_FILE, {}))
+                save_json(BUDGET_FILE, budget)
+                n = sum(1 for t in budget["tasks"].values() if t.get("plan") is not None)
+                log(f"⟳ budget.json: {n} Vorgänge mit Budget"
+                    + (f", nicht lesbar: {', '.join(failed)}" if failed else ""))
+                notes.append(f"Budgets aktualisiert ({n} Vorgänge)"
+                             + (f", {len(failed)} Projekt(e) nicht lesbar" if failed else ""))
+            except OSError as e:
+                log(f"⚠ budget.json nicht geschrieben: {e}")
+                notes.append("Budgets nicht gespeichert")
+        else:
+            notes.append("Budgets nicht gelesen")
+        return "  ·  ".join(notes)
 
     # ---------- Aktionen
     def mark_row(self, i, ok):
@@ -1814,7 +2168,7 @@ class ZepDialog:
 
     def mark_only(self):
         from tkinter import messagebox
-        if self.running or not self.enabled:
+        if self.running or not self.enabled or self.refresh_only:
             return
         if not messagebox.askyesno(
                 "Als übertragen markieren",
@@ -1839,22 +2193,25 @@ class ZepDialog:
         from tkinter import messagebox
         if self.running or not self.enabled:
             return
-        if not messagebox.askyesno(
+        if not self.refresh_only and not messagebox.askyesno(
                 "An ZEP übertragen",
                 f"{len(self.plan)} Aufträge jetzt in ZEP ausführen (neu buchen, ändern, löschen)?\n\n"
                 "Dazu öffnet sich ein eigenes Browserfenster. Beim ersten Mal bitte dort bei ZEP "
-                "anmelden. Das Fenster während des Übertrags nicht bedienen.",
+                "anmelden. Das Fenster während des Übertrags nicht bedienen.\n\n"
+                "Anschließend werden Projektliste und Restbudgets aus ZEP aktualisiert.",
                 icon="question", default="yes", parent=self.win):
             return
         self.running = True
         self.stop_evt.clear()
-        self.done_n = 0
-        self.enable(False)
+        self.done_n, self.data_note = 0, ""
+        only = self.refresh_only
+        self.enable(False, refresh_only=only)
         self.b_close.configure(text="  ■  Stoppen  ")
-        self.entries = [zep_entry(it, self.app.cfg) for it in self.plan]
-        self.worker = ZepWorker(self.entries, self.app.cfg, self.q, self.stop_evt)
+        self.entries = [] if only else [zep_entry(it, self.app.cfg) for it in self.plan]
+        self.worker = ZepWorker(self.entries, self.app.cfg, self.q, self.stop_evt, self.refresh_params())
         self.worker.start()
-        log(f"⇪ ZEP-Übertrag gestartet: {len(self.entries)} Buchungen")
+        log("⟳ ZEP: Projekte und Budgets werden aktualisiert" if only
+            else f"⇪ ZEP-Übertrag gestartet: {len(self.entries)} Buchungen")
         self.root.after(200, self.poll)
 
     def poll(self):
@@ -1887,13 +2244,17 @@ class ZepDialog:
                     self.finish(f"⚠  Abgebrochen bei {it['date']:%d.%m.} {min_to_hm(it['from'])}: {m[2]}  "
                                 f"({self.done_n} von {len(self.plan)} erledigt)", "#c62828")
                     return
+                elif kind == "data":
+                    self.say("Projekte und Budgets werden übernommen …", "#1565c0")
+                    self.data_note = self.apply_data(m[1], m[2])
                 elif kind == "fatal":
                     self.finish("⚠  " + m[1], "#c62828")
                     return
                 elif kind == "done":
                     word = "Fertig" if m[1] == "fertig" else "Gestoppt"
-                    self.finish(f"✓  {word}: {self.done_n} von {len(self.plan)} Aufträgen in ZEP erledigt.",
-                                Picker.ACCENT if m[1] == "fertig" else "#8a5a00")
+                    text = (f"✓  {word}." if self.refresh_only else
+                            f"✓  {word}: {self.done_n} von {len(self.plan)} Aufträgen in ZEP erledigt.")
+                    self.finish(text, Picker.ACCENT if m[1] == "fertig" else "#8a5a00")
                     return
         except queue.Empty:
             pass
@@ -1902,7 +2263,10 @@ class ZepDialog:
 
     def finish(self, text, color):
         self.running = False
-        log(f"⇪ ZEP-Übertrag beendet: {self.done_n} von {len(self.plan)} übertragen")
+        if not self.refresh_only:
+            log(f"⇪ ZEP-Übertrag beendet: {self.done_n} von {len(self.plan)} übertragen")
+        if self.data_note:
+            text += "\n" + self.data_note
         if self.win is None:
             return
         self.b_close.configure(text="  Schließen  ")
@@ -2487,7 +2851,7 @@ class Overview:
             for bk in sorted(rows + gone, key=lambda b: parse_ref(b["ref"])[1]
                              if b["op"] == "delete" else b["from"]):
                 groups.setdefault(bk["pid"], []).append(bk)
-            self.day_table(right, groups, total)
+            self.day_table(right, groups, total, task_budgets())
 
     @staticmethod
     def mark_row(row, on):
@@ -2573,9 +2937,12 @@ class Overview:
         log(f"↺ Löschung zurückgenommen: {bk['date']} {bk['from']}–{bk['to']}  {bk['task']}")
         self.set_view(self.view)
 
-    def day_table(self, parent, groups, total):
-        """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme), darunter die Buchungen."""
+    def day_table(self, parent, groups, total, budget_info=({}, None)):
+        """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme und Restbudget der
+        Vorgänge des Tages), darunter die Buchungen."""
         import tkinter as tk
+        budgets, fetched = budget_info
+        any_budget = False
         white, stripe, grey = "#ffffff", "#f4f7f4", "#5f6b5f"
         bold = (Picker.FONT[0], Picker.FONT[1], "bold")
         titles = ["", "Zeit", "Vorgang", "Bemerkung", "Stunden"]
@@ -2600,6 +2967,26 @@ class Overview:
             tk.Label(parent, text=fmt_h(sub), font=bold, bg=white, anchor="e").grid(
                 row=r, column=4, sticky="nsew", ipadx=8, ipady=6)
             r += 1
+            seen = []
+            for bk in items:
+                tid = str(bk["raw"].get("project_task_id") or "")
+                if tid in budgets and tid not in [x[0] for x in seen]:
+                    seen.append((tid, bk["task"]))
+            if seen:
+                any_budget = True
+                line = tk.Frame(parent, bg=white)
+                line.grid(row=r, column=1, columnspan=3, sticky="w", padx=8, pady=(0, 6))
+                tk.Label(line, text="Restbudget", font=Picker.FONT_SMALL, fg=grey, bg=white).grid(
+                    row=0, column=0, sticky="nw")
+                for k, (tid, name) in enumerate(seen):      # mehrere Vorgänge untereinander
+                    b = budgets[tid]
+                    lvl = budget_level(b["rest"])
+                    txt = f"{'⚠ ' if lvl == 'over' else ''}{name}:  {fmt_h(b['rest']).replace('-', '−')}" \
+                          f"  von {fmt_h(b['plan'])}" + ("  (Projekt)" if b["scope"] == "project" else "")
+                    tk.Label(line, text=txt, fg=BUDGET_COLORS[lvl], bg=white, anchor="w",
+                             font=(Picker.FONT[0], 13, "bold" if lvl != "ok" else "normal")).grid(
+                        row=k, column=1, sticky="w", padx=(14, 0))
+                r += 1
             for n, bk in enumerate(items):
                 bg = stripe if n % 2 == 0 else white
                 if bk["op"] == "delete":
@@ -2652,10 +3039,17 @@ class Overview:
             row=r + 1, column=4, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
         self.add_button(parent).grid(row=r + 2, column=1, columnspan=3, sticky="w",
                                      padx=8, pady=(2, 14))
+        hints = []
         if any(bk["op"] == "delete" for items in groups.values() for bk in items):
-            tk.Label(parent, text="⇪ durchgestrichen = in ZEP noch zu löschen   ·   ↺ = zurücknehmen",
-                     font=Picker.FONT_SMALL, fg="#8a948a", bg=white, anchor="w").grid(
-                row=r + 3, column=1, columnspan=3, sticky="w", padx=8, pady=(0, 12))
+            hints.append("⇪ durchgestrichen = in ZEP noch zu löschen   ·   ↺ = zurücknehmen")
+        if any_budget and fetched:
+            hints.append(f"Restbudget: ZEP-Stand {fetched:%d.%m. %H:%M} abzüglich offener Buchungen "
+                         "(Aktualisierung über „An ZEP“)")
+        for k, h in enumerate(hints):
+            tk.Label(parent, text=h, font=Picker.FONT_SMALL, fg="#8a948a", bg=white, anchor="w",
+                     justify="left", wraplength=480).grid(
+                row=r + 3 + k, column=1, columnspan=3, sticky="w", padx=8,
+                pady=(0, 12 if k == len(hints) - 1 else 2))
         tk.Frame(parent, width=10, bg=white).grid(row=0, column=5, sticky="ns")
         parent.columnconfigure(3, weight=1)
 
@@ -2965,8 +3359,15 @@ class App:
         pre = next((i for i, (_, p, on) in enumerate(items) if p and on and p["id"] == pid), 1)
         self.wheel_acc = 0
         self.led.set(*YELLOW)
+        budgets, _ = task_budgets()
+
+        def badge(p):                            # nur Projekte mit genau einem Vorgang (ohne 2. Popup)
+            tasks = p.get("tasks", [])
+            b = budgets.get(str(tasks[0]["id"])) if len(tasks) == 1 else None
+            return (fmt_rest(b), budget_level(b["rest"])) if b else None
         self.picker.open("Projekt wählen", items, pre, self.chose_project, geo_key="picker_project",
-                         on_toggle=self.toggle_project)
+                         on_toggle=self.toggle_project,
+                         badge=badge if any(badge(p) for p in self.projects) else None)
 
     def chose_project(self, p):
         if not isinstance(p, dict):
@@ -2981,9 +3382,17 @@ class App:
                     if isinstance(t, dict) and on and t["id"] == last.get("task_id")), 1)
         code, desc = split_name(p.get("label") or p["name"])
         self.wheel_acc = 0
+        budgets, fetched = task_budgets()
+
+        def badge(t):                            # Restbudget rechts neben dem Vorgang
+            b = budgets.get(str(t.get("id")))
+            return (fmt_rest(b), budget_level(b["rest"])) if b else None
+        if fetched and any(str(t["id"]) in budgets for t in tasks):
+            desc += f"\nRestbudget laut ZEP vom {fetched:%d.%m. %H:%M}, abzüglich noch nicht übertragener Buchungen"
         self.picker.open("Vorgang wählen", items, pre, lambda t: self.chose_task(p, t), geo_key="picker_task",
                          subtitle=f"{code}  ·  {desc}" if code else desc,
-                         on_toggle=lambda t, on: self.toggle_task(p, t, on))
+                         on_toggle=lambda t, on: self.toggle_task(p, t, on),
+                         badge=badge if any(str(t["id"]) in budgets for t in tasks) else None)
 
     def chose_task(self, p, t):
         if t is None or t is TIMEOUT:
@@ -3052,16 +3461,49 @@ class App:
             return booking_slot(s_dt, e_dt, self.cfg["booking"].get("round_minutes", 15), last_end)
 
         block = {}
+        tid = str(sel.get("task_id") or "")
+        budgets = task_budgets()[0]
+
+        def show_budget(s_dt, e_dt):
+            """Restbudget des Vorgangs nach dieser Buchung; rot, wenn es nicht mehr reicht."""
+            lab = block.get("budget")
+            if lab is None or not lab.winfo_exists():
+                return
+            b = budgets.get(tid)
+            if not b:
+                return lab.pack_forget()
+            h = (e_dt - s_dt).total_seconds() / 3600
+            after = b["rest"] - h
+            if after < -0.005:
+                lab.configure(text=f"⚠  Restbudget reicht nicht: {fmt_rest(b)}, diese Buchung "
+                                   f"{fmt_h(h)} – ZEP lehnt sie evtl. ab", fg="#c62828", bg="#ffebee",
+                              highlightbackground="#ef9a9a")
+            else:
+                lvl = budget_level(after)
+                scope = "Projekt" if b["scope"] == "project" else "Vorgang"
+                lab.configure(text=f"Restbudget {scope}: {fmt_h(b['rest'])}  →  nach dieser Buchung "
+                                   f"{fmt_h(after)}", fg=BUDGET_COLORS[lvl],
+                              bg="#fff8e1" if lvl != "ok" else "#f6f7f6",
+                              highlightbackground="#ffca28" if lvl != "ok" else "#f6f7f6")
+            if not lab.winfo_ismapped():
+                lab.pack(fill="x", pady=(6, 0))
 
         def visual(parent):
-            block["w"] = time_block(parent, *slot(start, end))
-            return block["w"]
+            import tkinter as tk
+            box = tk.Frame(parent, bg="#f6f7f6")
+            block["w"] = time_block(box, *slot(start, end))
+            block["w"].pack(fill="x")
+            block["budget"] = tk.Label(box, font=(Picker.FONT[0], 13, "bold"), anchor="w", padx=12, pady=6,
+                                       highlightthickness=2)
+            show_budget(*slot(start, end))
+            return box
 
         def refresh(vals):                       # bei jeder Eingabe: Titel + gebuchte Zeit
             s_dt, e_dt = parse(vals)
             self.picker.set_title(f"{fmt_duration(e_dt - s_dt)} erfasst")
             if block.get("w") is not None and block["w"].winfo_exists():
                 block["w"].show(*slot(s_dt, e_dt))
+                show_budget(*slot(s_dt, e_dt))
 
         def done(choice):
             note = self.picker.entry_text           # Bemerkung bleibt in jedem Fall erhalten

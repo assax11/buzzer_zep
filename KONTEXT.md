@@ -1,6 +1,6 @@
 # Projektkontext buzzer_zep (Übergabe für neue Chats)
 
-Stand: 06.12.2026, letzter Commit vor dieser Datei: `fd10a4a`.
+Stand: 10.12.2026 (Restbudget + automatischer Projektabgleich ergänzt).
 Ergänzt `CLAUDE.md` (Arbeitsregeln) und `README.md` (Bedienung/Installation).
 
 ## 1. Worum es geht
@@ -16,6 +16,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 - **Doppelklick** → Übersicht (Tag/Monat, Kreisdiagramm, Zeitstrahl unter der Tagestabelle, Blättern ◀ ▶
   begrenzt auf Datenbereich, Zeilen bearbeiten/hinzufügen/löschen).
 - **„⇪ An ZEP (n offen)“** → Abgleich mit ZEP über die Weboberfläche (Playwright + Edge/Chrome), da kein API-Token.
+- Nach jedem ZEP-Abgleich (auch ohne offene Buchungen: „⟳ Projekte & Budgets aktualisieren“) werden
+  `projects.json` und `budget.json` aus ZEP aktualisiert; **Restbudget** in Vorgangsauswahl,
+  Tagesübersicht und Beenden-Popup.
 - Läuft auf **Windows** (Hauptrechner) und **macOS**.
 
 ## 2. Anforderungen (von André, chronologisch verdichtet)
@@ -41,6 +44,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   **„Lückenlos anordnen“** (nur die Dauer zählt; pro Tag hintereinander ab erster Buchung, vor 06:00 → 08:00).
   Geänderte und gelöschte Zeilen ebenfalls synchronisieren; gelöschte bleiben bis zum Sync
   durchgestrichen/grau mit rotem ⇪ sichtbar (↺ wiederherstellen).
+- Restbudget (10.12.): auf dem Vorgang in h – bei der Vorgangsauswahl und in der Tagesübersicht.
+  Aktualisierung bei jedem „An ZEP“; gibt es nichts zu übertragen, trotzdem Budgets holen.
+  Dabei gleich `projects.json` automatisch aktualisieren. André sieht die Vorgangstabelle aller Projekte.
 - Backup: täglich, vor dem ersten Schreibzugriff des Tages, Ordner `backup/` (wird angelegt),
   `backup_keep` (Default 10) = die letzten n **Tage mit Änderungen** (nicht Kalendertage).
 
@@ -64,6 +70,14 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 - Planung: `plan_zep()` pro Tag Reihenfolge delete → update → create; `zep_entry()` baut die Formularwerte.
 - Klassen: `Picker` (Tk-Popup mit Treeview, Feldern, Bemerkung, `visual`-Block, `note_warn`),
   `TouchInfo`, `Overview`, `BookingEditor`, `ZepDialog`, `ZepWorker` (Thread, Queue zu Tk), `App`.
+- Budget/Projekte: `ZepWorker.refresh_data()` (nach den Aufträgen, auch bei Abbruch; nicht bei Stopp)
+  → Queue `("data", struct, pages)` → `ZepDialog.apply_data()` (Tk-Thread): `merge_projects()`
+  (hidden/label/default_activity bleiben, Auto-Label „Name  ·  Pfad“ bei doppelten Namen,
+  `App.data` wird in place ersetzt) und `build_budget()` → `budget.json`
+  (`tasks[tid]={plan,ist,pid,name}`, `projects[pid]={plan,ist}`; nicht gelesene Projekte behalten alten Stand).
+  `task_budgets(extra)` = Plan − Ist − offene Buchungen (create +h, update +Δ, delete −ref-h);
+  Minimum aus Vorgangs- und Projektrest (`scope`). `Picker.open(badge=…)` = rechte Spalte
+  (Farbe nicht in markierter Zeile).
 - Hilfen: `booking_slot()` (Rundung), `time_block()` (grüner Block), `day_timeline()`, `hm_to_min`/`min_to_hm`
   (1440 ↔ „24:00“), `attach_scroll`, `restore_geometry`.
 
@@ -80,6 +94,18 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 - Löschen: Link „Projektzeit löschen“ → **eigenes Popup** `.zep-confirmpopup` (`#popup-message`,
   `input.confirm-button` kurz disabled) – **kein** Browser-`confirm()`.
 - Woche: `#calendar-btn-prev`/`#calendar-btn-next`.
+- **Projektstruktur:** im Neu-Dialog `projektId`-Optionen = buchbare Projekte (Wert = Projekt-ID).
+  Nach `refreshForm()` wird das Formular **ersetzt** (neues Element, ~0,3 s). `vorgangId`-Optionen:
+  `data-parent-ids` (Eltern-IDs, nächster zuerst, `_root`), `data-indent-images` enthält `treetable_leaf`
+  bei untersten Vorgängen. Pfad = Elternnamen „A / B“. Tätigkeit neuer Vorgänge: Vorgang wählen,
+  `taetigkeit.value` lesen. `ZEP_STRUCT_JS`, ~10 s für 20 Projekte.
+- **Budget:** Projektseite `index.php?menu=ProjektVerwaltungMgr&modelContentMenu=true&contentModelId=<Projekt-ID>`
+  (per `fetch` im Seitenkontext, ohne CLIENTSESSID). Tabelle `table[id^=htmltable_ProjektVorgaengeTableMgr]`,
+  Zellen `.col-rowid` (Vorgangs-ID, leer bei „Gesamtprojekt“), `.col-tree`, `.col-bezeichnung`,
+  `.col-planStunden`, `.col-istStunden` (deutsche Zahlen „1.234,50“; Ist = alle Mitarbeiter).
+  Elternknoten-Plan = Summe der Kinder (darum keine Elternknoten als Ersatz, nur Gesamtprojekt).
+  Projekt-Einstellung „Überbuchung verhindert“ sperrt Buchungen über Plan (Auslöser der Anforderung:
+  V01.04 Mako 424 Plan / 435,5 Ist).
 - ZEP rechnet von/bis/Dauer gegenseitig nach; bis „24:00“ wird akzeptiert. Darum füllt `ZEP_FILL_JS`
   die Zeiten mit Pausen, setzt die Dauer mit und wiederholt bis zu 4× in wechselnder Reihenfolge.
   Fehlermeldung nennt Soll- und Ist-Wert.
@@ -112,11 +138,17 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 
 - `/usr/bin/python3.12` mit tkinter, mido, PIL, pyflakes, playwright unter `xvfb-run`.
 - ZEP-Mock (`index.html` + `server.py` auf 127.0.0.1:8765) bildet Neu/Bearbeiten/Löschen/Bestätigungs-Popup
-  und die von/bis/Dauer-Nachrechnung nach. Liegt nur temporär (/tmp/zepmock) – bei Bedarf neu bauen.
+  und die von/bis/Dauer-Nachrechnung nach. Für Budget/Projekte (10.12.) ein eigener kleiner Mock
+  (Projekt-/Vorgangsoptionen mit Baum, Formular-Ersatz bei refreshForm, Projektseite mit Vorgangstabelle);
+  Playwright dort mit `zep_browser: "chrome"` (/opt/google/chrome). Liegt nur temporär (/tmp/zepmock) – bei Bedarf neu bauen.
 - Im echten ZEP nur lesend testen, Dialoge mit `#Abbrechen` schließen, **nie** Testdaten speichern;
   Buchungen in ZEP nur nach Andrés Zustimmung.
 
 ## 6. Offene Punkte
+
+- Restbudget/Projektabgleich (10.12.) im echten Betrieb prüfen: erster „An ZEP“ bringt laut Test
+  3 neue Vorgänge (DE100141 0003, GASAG V03 2027/Q2, DE99999_UTIL Dezember 2026) und 4 Namenskorrekturen.
+- „Nur als übertragen markieren“ aktualisiert die Budgets nicht (Ist bleibt bis zum nächsten Abgleich alt).
 
 - Programm aus OneDrive verlegen (wartet auf Andrés OK).
 - Prüfen, ob das tägliche Backup auf Windows anläuft (Logzeile „⛁ Sicherung angelegt“).

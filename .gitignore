@@ -4,6 +4,7 @@ projects.json
 buchungen*.csv
 state.json
 last.json
+budget.json
 pending.json
 buzzer.log
 backup/

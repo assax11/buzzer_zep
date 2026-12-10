@@ -24,6 +24,19 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   geänderte Zeilen sind mit ✎ markiert, gelöschte bleiben unsichtbar vorgemerkt; beim Übertrag
   sucht das Programm den Eintrag im ZEP-Wochenkalender (Datum + Uhrzeit), ändert bzw. löscht ihn
   und bucht danach neue Einträge. Reihenfolge je Tag: löschen, ändern, neu.
+- **Projekte und Restbudgets aus ZEP:** Bei jedem „An ZEP“ (steht nichts an: Knopf
+  „⟳ Projekte & Budgets aktualisieren“) liest das Programm anschließend nur lesend
+  - die buchbaren Projekte und untersten Vorgänge aus dem Dialog „Projektzeit erfassen“ und gleicht
+    `projects.json` ab (neue kommen eingeblendet dazu, nicht mehr buchbare fallen weg, Namen/Pfade
+    werden aktualisiert; ausgeblendete Einträge, eigene Labels und Tätigkeiten bleiben;
+    Sicherung `backup/projects_JJJJ-MM-TT.json`),
+  - Plan- und Ist-Stunden je Vorgang und Gesamtprojekt von den Projektseiten (Abschnitt „Vorgänge“,
+    Ist = alle Mitarbeiter) nach `budget.json` (nur eingeblendete Projekte).
+  **Restbudget** = Plan − Ist − eigene, noch nicht übertragene Buchungen. Hat ein Vorgang kein
+  eigenes Budget oder ist das Gesamtprojekt knapper, gilt der Projektrest („(Projekt)“).
+  Angezeigt in der Vorgangsauswahl (bei Projekten mit nur einem Vorgang in der Projektauswahl),
+  in der Tagesübersicht unter jeder Projektüberschrift und im Beenden-Popup
+  (rot, wenn die Buchung das Restbudget übersteigt). Gelb unter 8 h, rot bei 0 h oder weniger.
 - **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
 - Projekte/Vorgänge per Auge-Symbol aus- und einblenden
 - Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
@@ -70,7 +83,9 @@ Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
 | `projects.example.json` / `projects.json` | Projekte und Vorgänge | nur Beispiel |
 | `buchungen.csv` | Buchungen (`;`-getrennt, Excel-tauglich) | nein |
 | `state.json`, `last.json`, `buzzer.log` | Laufzeitdaten | nein |
+| `budget.json` | Plan-/Ist-Stunden aus ZEP (Stand des letzten Abgleichs) | nein |
 | `backup/buchungen_JJJJ-MM-TT.csv` | tägliche Sicherung der Buchungen | nein |
+| `backup/projects_JJJJ-MM-TT.json` | Sicherung vor automatischem Projektabgleich | nein |
 
 Persönliche Dateien sind per `.gitignore` ausgeschlossen.
 
