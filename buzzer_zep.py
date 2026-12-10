@@ -1982,8 +1982,16 @@ class ZepDialog:
         self.b_go = button("▶  Übertragen", self.start, primary=True)
         self.b_mark = button("Nur als übertragen markieren", self.mark_only)
         self.b_close = button("Schließen", self.close)
+        # Projekte & Budgets mit aktualisieren: beim ersten Übertrag des Tages vorbelegt
+        # (Merker = Abrufzeitpunkt in budget.json; schlug der Abruf fehl, bleibt es vorbelegt)
+        fetched = load_json(BUDGET_FILE, {}).get("fetched", "")
+        self.upd = not fetched.startswith(datetime.now().date().isoformat())
+        self.cb_upd = tk.Label(bar, font=Picker.FONT_SMALL, bg=self.BG, cursor="hand2", anchor="w")
+        self.cb_upd.pack(side="left")
+        self.cb_upd.bind("<Button-1>", lambda ev: self.toggle_upd())
+        self.toggle_upd(redraw=False)
 
-        w.geometry("980x640")
+        w.geometry("1080x640")
         restore_geometry(w, "zep_dialog")
         bring_to_front(w)
         try:
@@ -2002,6 +2010,18 @@ class ZepDialog:
                           fg="#1b1b1b")
         if redraw:
             self.refresh()
+
+    def toggle_upd(self, redraw=True):
+        """Checkbox „Projekte und Budgets aktualisieren“ (wirkt nur beim Übertragen; ohne offene
+        Buchungen holt der Hauptknopf Projekte und Budgets ohnehin)."""
+        if redraw:
+            if self.running or self.refresh_only:
+                return
+            self.upd = not self.upd
+        on = self.upd or self.refresh_only
+        self.cb_upd.configure(text=("☑" if on else "☐") + "  Projekte und Budgets aktualisieren",
+                              fg="#9aa39a" if self.refresh_only else "#1b1b1b",
+                              cursor="arrow" if self.refresh_only else "hand2")
 
     @staticmethod
     def op_date(bk):
@@ -2116,6 +2136,8 @@ class ZepDialog:
                         bg=(Picker.ACCENT if prim else "#e4e8e4") if act else "#d5dbd5",
                         fg=("#ffffff" if prim else "#3b443b") if act else "#9aa39a")
         self.enabled = on
+        if hasattr(self, "cb_upd"):
+            self.toggle_upd(redraw=False)
 
     def refresh_params(self):
         """Was der Browser neben dem Übertrag aus ZEP lesen soll (siehe ZepWorker.refresh_data)."""
@@ -2221,8 +2243,8 @@ class ZepDialog:
                 "An ZEP übertragen",
                 f"{len(self.plan)} Aufträge jetzt in ZEP ausführen (neu buchen, ändern, löschen)?\n\n"
                 "Dazu öffnet sich ein eigenes Browserfenster. Beim ersten Mal bitte dort bei ZEP "
-                "anmelden. Das Fenster während des Übertrags nicht bedienen.\n\n"
-                "Anschließend werden Projektliste und Restbudgets aus ZEP aktualisiert.",
+                "anmelden. Das Fenster während des Übertrags nicht bedienen."
+                + ("\n\nAnschließend werden Projektliste und Restbudgets aus ZEP aktualisiert." if self.upd else ""),
                 icon="question", default="yes", parent=self.win):
             return
         self.running = True
@@ -2232,7 +2254,8 @@ class ZepDialog:
         self.enable(False, refresh_only=only)
         self.b_close.configure(text="  ■  Stoppen  ")
         self.entries = [] if only else [zep_entry(it, self.app.cfg) for it in self.plan]
-        self.worker = ZepWorker(self.entries, self.app.cfg, self.q, self.stop_evt, self.refresh_params())
+        self.worker = ZepWorker(self.entries, self.app.cfg, self.q, self.stop_evt,
+                                self.refresh_params() if only or self.upd else None)
         self.worker.start()
         log("⟳ ZEP: Projekte und Budgets werden aktualisiert" if only
             else f"⇪ ZEP-Übertrag gestartet: {len(self.entries)} Buchungen")

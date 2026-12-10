@@ -24,8 +24,10 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   geänderte Zeilen sind mit ✎ markiert, gelöschte bleiben unsichtbar vorgemerkt; beim Übertrag
   sucht das Programm den Eintrag im ZEP-Wochenkalender (Datum + Uhrzeit), ändert bzw. löscht ihn
   und bucht danach neue Einträge. Reihenfolge je Tag: löschen, ändern, neu.
-- **Projekte und Restbudgets aus ZEP:** Bei jedem „An ZEP“ (steht nichts an: Knopf
-  „⟳ Projekte & Budgets aktualisieren“) liest das Programm anschließend nur lesend
+- **Projekte und Restbudgets aus ZEP:** Checkbox „Projekte und Budgets aktualisieren“ im Dialog
+  „An ZEP“ – beim ersten Übertrag des Tages angehakt, danach nicht mehr (Merker: Abrufzeit in
+  `budget.json`). Steht nichts an, holt der Knopf „⟳ Projekte & Budgets aktualisieren“ nur diese.
+  Angehakt liest das Programm nach dem Übertrag nur lesend
   - die buchbaren Projekte und untersten Vorgänge aus dem Dialog „Projektzeit erfassen“ und gleicht
     `projects.json` ab (neue kommen eingeblendet dazu, nicht mehr buchbare fallen weg, Namen/Pfade
     werden aktualisiert; ausgeblendete Einträge, eigene Labels und Tätigkeiten bleiben;

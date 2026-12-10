@@ -45,7 +45,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Geänderte und gelöschte Zeilen ebenfalls synchronisieren; gelöschte bleiben bis zum Sync
   durchgestrichen/grau mit rotem ⇪ sichtbar (↺ wiederherstellen).
 - Restbudget (10.12.): auf dem Vorgang in h – bei der Vorgangsauswahl und in der Tagesübersicht.
-  Aktualisierung bei jedem „An ZEP“; gibt es nichts zu übertragen, trotzdem Budgets holen.
+  Aktualisierung über Checkbox „Projekte und Budgets aktualisieren“ im ZEP-Dialog: beim ersten Übertrag
+  des Tages angehakt (budget.json `fetched` ≠ heute), danach aus; gibt es nichts zu übertragen,
+  holt der Hauptknopf nur Projekte/Budgets.
   Dabei gleich `projects.json` automatisch aktualisieren. André sieht die Vorgangstabelle aller Projekte.
 - Backup: täglich, vor dem ersten Schreibzugriff des Tages, Ordner `backup/` (wird angelegt),
   `backup_keep` (Default 10) = die letzten n **Tage mit Änderungen** (nicht Kalendertage).
