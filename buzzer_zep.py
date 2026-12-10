@@ -53,7 +53,8 @@ PROJECTS_FILE = BASE / "projects.json"
 STATE_FILE = BASE / "state.json"
 LAST_FILE = BASE / "last.json"         # zuletzt gewähltes Projekt/Vorgang (Vorauswahl)
 BUDGET_FILE = BASE / "budget.json"     # Plan-/Ist-Stunden je Vorgang (aus ZEP, beim Abgleich)
-BUDGET_LOW_H = 8                       # Restbudget darunter = gelb markiert
+BUDGET_LOW_H = 8                       # Restbudget „knapp“ (gelb): unter 10 % des Plans,
+BUDGET_LOW_MAX_H = 40                  # mindestens aber unter 8 h, höchstens ab 40 h
 CSV_FILE = BASE / "buchungen.csv"
 BACKUP_DIR = BASE / "backup"          # tägliche Sicherungen von buchungen.csv
 BACKUP_KEEP = 10                      # Anzahl Sicherungen (config "backup_keep", 0 = aus)
@@ -298,7 +299,7 @@ class Picker:
 
     def open(self, title, items, preselect, callback, info=None, entry=None, subtitle=None,
              on_toggle=None, fields=None, validate=None, on_fields=None, error_items=None, note_warn=None,
-             geo_key=None, visual=None, badge=None):
+             geo_key=None, visual=None, badge=None, warn=None):
         """items: Liste (Spalten, Wert); Spalten = str oder (links, rechts).
         info: Liste (Bezeichnung, Text) für den Übersichtsblock.
         entry: Vorbelegung für ein Textfeld (None = kein Textfeld).
@@ -326,6 +327,13 @@ class Picker:
             tk.Label(w, text=subtitle, font=self.FONT_SMALL, fg="#5f6b5f", bg="#f6f7f6",
                      anchor="w", justify="left").pack(fill="x", pady=(0, 6), **pad)
 
+        if warn:                                 # (Text, 'over'|'low'): roter bzw. gelber Hinweis
+            text, lvl = warn
+            bg, fg, bd = ("#ffebee", "#c62828", "#ef9a9a") if lvl == "over" else ("#fff8e1", "#8a5a00", "#ffca28")
+            box = tk.Frame(w, bg=bg, highlightthickness=2, highlightbackground=bd)
+            tk.Label(box, text=text, font=(self.FONT[0], 13, "bold"), fg=fg, bg=bg, anchor="w",
+                     justify="left").pack(fill="x", padx=12, pady=6)
+            box.pack(fill="x", pady=(6, 4), **pad)
         if info:
             info_box(w, info).pack(fill="x", pady=(8, 6), **pad)
         if visual:                               # z. B. gebuchte Zeit im Beenden-Popup
@@ -450,9 +458,13 @@ class Picker:
             tree.column("#0", width=52, minwidth=52, stretch=False, anchor="center")
         if two_cols:
             tree.column("a", width=185, minwidth=120, stretch=False, anchor="w")
-        tree.column("b", width=720, minwidth=300, stretch=True, anchor="w")
-        if self.badge:
-            tree.column("c", width=190, minwidth=140, stretch=False, anchor="e")
+        tree.column("b", width=720, minwidth=200 if self.badge else 300, stretch=True, anchor="w")
+        if self.badge:                           # Breite nach längstem Budget-Text (skaliert mit der Schrift)
+            import tkinter.font as tkfont
+            fnt = tkfont.Font(root=self.root, font=self.FONT)
+            texts = [b[0] for b in (self.badge(v) for _, v, _ in self.items if isinstance(v, dict)) if b]
+            bw = max([fnt.measure(t + "    ") for t in texts] + [fnt.measure("Rest 00,00 h")])
+            tree.column("c", width=bw, minwidth=bw, stretch=False, anchor="e")
         tree.tag_configure("over", foreground=BUDGET_COLORS["over"])
         tree.tag_configure("low", foreground=BUDGET_COLORS["low"])
         tree.tag_configure("odd", background="#f4f7f4")
@@ -505,6 +517,14 @@ class Picker:
         self.frame.rowconfigure(0, weight=1)
         self.frame.columnconfigure(0, weight=1)
 
+        if self.badge:                           # Textspalte = Restbreite, Budget-Spalte bleibt sichtbar
+            def fit(ev=None, tree=tree):
+                w = tree.winfo_width()
+                if w > 1:
+                    used = sum(int(tree.column(c, "width")) for c in ("#0",) + cols if c != "b") \
+                        if self.has_chk else sum(int(tree.column(c, "width")) for c in cols if c != "b")
+                    tree.column("b", width=max(200, w - used - 4))
+            tree.bind("<Configure>", fit, add="+")
         tree.bind("<Button-1>", self.on_click)
         tree.bind("<Double-1>", self.on_double)
         tree.bind("<Return>", lambda ev: self.confirm())
@@ -1626,13 +1646,17 @@ def task_budgets(extra=None):
     return out, fetched
 
 
-def budget_level(rest):
-    return "over" if rest <= 0.005 else "low" if rest < BUDGET_LOW_H else "ok"
+def budget_level(b, rest=None):
+    """'over' (aufgebraucht), 'low' (knapp) oder 'ok'. b = {plan, rest}; rest überschreibt b['rest']."""
+    rest = b["rest"] if rest is None else rest
+    low = max(BUDGET_LOW_H, min(0.1 * (b.get("plan") or 0), BUDGET_LOW_MAX_H))
+    return "over" if rest <= 0.005 else "low" if rest < low else "ok"
 
 
 def fmt_rest(b):
-    """{rest, scope} -> 'Rest 12,50 h' bzw. 'Rest 0,25 h (Projekt)'"""
-    return f"Rest {fmt_h(b['rest']).replace('-', '−')}" + (" (Projekt)" if b.get("scope") == "project" else "")
+    """{rest, plan, scope} -> 'Rest 12,50 h von 80,00 h' bzw. '… (Projekt)'"""
+    return (f"Rest {fmt_h(b['rest']).replace('-', '−')} von {fmt_h(b['plan'])}"
+            + (" (Projekt)" if b.get("scope") == "project" else ""))
 
 
 BUDGET_COLORS = {"over": "#c62828", "low": "#8a5a00", "ok": "#5f6b5f"}
@@ -2980,7 +3004,7 @@ class Overview:
                     row=0, column=0, sticky="nw")
                 for k, (tid, name) in enumerate(seen):      # mehrere Vorgänge untereinander
                     b = budgets[tid]
-                    lvl = budget_level(b["rest"])
+                    lvl = budget_level(b)
                     txt = f"{'⚠ ' if lvl == 'over' else ''}{name}:  {fmt_h(b['rest']).replace('-', '−')}" \
                           f"  von {fmt_h(b['plan'])}" + ("  (Projekt)" if b["scope"] == "project" else "")
                     tk.Label(line, text=txt, fg=BUDGET_COLORS[lvl], bg=white, anchor="w",
@@ -3364,7 +3388,7 @@ class App:
         def badge(p):                            # nur Projekte mit genau einem Vorgang (ohne 2. Popup)
             tasks = p.get("tasks", [])
             b = budgets.get(str(tasks[0]["id"])) if len(tasks) == 1 else None
-            return (fmt_rest(b), budget_level(b["rest"])) if b else None
+            return (fmt_rest(b), budget_level(b)) if b else None
         self.picker.open("Projekt wählen", items, pre, self.chose_project, geo_key="picker_project",
                          on_toggle=self.toggle_project,
                          badge=badge if any(badge(p) for p in self.projects) else None)
@@ -3386,13 +3410,38 @@ class App:
 
         def badge(t):                            # Restbudget rechts neben dem Vorgang
             b = budgets.get(str(t.get("id")))
-            return (fmt_rest(b), budget_level(b["rest"])) if b else None
+            return (fmt_rest(b), budget_level(b)) if b else None
         if fetched and any(str(t["id"]) in budgets for t in tasks):
             desc += f"\nRestbudget laut ZEP vom {fetched:%d.%m. %H:%M}, abzüglich noch nicht übertragener Buchungen"
         self.picker.open("Vorgang wählen", items, pre, lambda t: self.chose_task(p, t), geo_key="picker_task",
                          subtitle=f"{code}  ·  {desc}" if code else desc,
                          on_toggle=lambda t, on: self.toggle_task(p, t, on),
-                         badge=badge if any(str(t["id"]) in budgets for t in tasks) else None)
+                         badge=badge if any(str(t["id"]) in budgets for t in tasks) else None,
+                         warn=self.budget_warning([t for t in tasks if not t.get("hidden")], budgets))
+
+    def budget_warning(self, tasks, budgets):
+        """Hinweis für knappe/aufgebrauchte Budgets der (eingeblendeten) Vorgänge -> (Text, Stufe)."""
+        lines, worst = [], None
+        proj_done = False
+        for t in tasks:
+            b = budgets.get(str(t["id"]))
+            lvl = budget_level(b) if b else "ok"
+            if lvl == "ok":
+                continue
+            if b["scope"] == "project":          # Projektbudget nur einmal nennen
+                if proj_done:
+                    continue
+                proj_done, name = True, "Gesamtprojekt"
+            else:
+                name = t.get("label") or t["name"]
+            state = "aufgebraucht" if lvl == "over" else "fast aufgebraucht"
+            lines.append(f"{name}: Budget {state} – {fmt_rest(b).replace(' (Projekt)', '')}")
+            worst = "over" if lvl == "over" or worst == "over" else "low"
+        if not lines:
+            return None
+        tail = ("ZEP lehnt Buchungen evtl. ab (Überbuchung verhindert)." if worst == "over"
+                else "Bald Budget-Erhöhung anfragen.")
+        return "⚠  " + "\n⚠  ".join(lines) + "\n" + tail, worst
 
     def chose_task(self, p, t):
         if t is None or t is TIMEOUT:
@@ -3479,7 +3528,7 @@ class App:
                                    f"{fmt_h(h)} – ZEP lehnt sie evtl. ab", fg="#c62828", bg="#ffebee",
                               highlightbackground="#ef9a9a")
             else:
-                lvl = budget_level(after)
+                lvl = budget_level(b, after)
                 scope = "Projekt" if b["scope"] == "project" else "Vorgang"
                 lab.configure(text=f"Restbudget {scope}: {fmt_h(b['rest'])}  →  nach dieser Buchung "
                                    f"{fmt_h(after)}", fg=BUDGET_COLORS[lvl],

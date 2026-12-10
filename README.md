@@ -36,7 +36,9 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   eigenes Budget oder ist das Gesamtprojekt knapper, gilt der Projektrest („(Projekt)“).
   Angezeigt in der Vorgangsauswahl (bei Projekten mit nur einem Vorgang in der Projektauswahl),
   in der Tagesübersicht unter jeder Projektüberschrift und im Beenden-Popup
-  (rot, wenn die Buchung das Restbudget übersteigt). Gelb unter 8 h, rot bei 0 h oder weniger.
+  (rot, wenn die Buchung das Restbudget übersteigt). Anzeige „Rest x h von y h“; gelb = knapp
+  (unter 10 % des Plans, mindestens 8 h, höchstens 40 h), rot = aufgebraucht. In der Vorgangsauswahl
+  erscheint dann oben ein Warnhinweis.
 - **Ruhezustand:** LED pulsiert gelb – so sieht man, dass das Programm läuft
 - Projekte/Vorgänge per Auge-Symbol aus- und einblenden
 - Buchungen auf volle 15 Minuten aufgerundet; laufende Erfassung übersteht Neustart/Absturz
