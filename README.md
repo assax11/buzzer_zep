@@ -36,7 +36,8 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
     Ist = alle Mitarbeiter) nach `budget.json` (nur eingeblendete Projekte).
   **Restbudget** = Plan − Ist − eigene, noch nicht übertragene Buchungen. Hat ein Vorgang kein
   eigenes Budget oder ist das Gesamtprojekt knapper, gilt der Projektrest („(Projekt)“).
-  Angezeigt in der Vorgangsauswahl (bei Projekten mit nur einem Vorgang in der Projektauswahl),
+  Angezeigt in der Vorgangsauswahl, in der Projektauswahl (bei mehreren Vorgängen „Σ“ = Summe der
+  eingeblendeten Vorgänge mit eigenem Budget, höchstens der Rest des Gesamtprojekts),
   in der Tagesübersicht unter jeder Projektüberschrift und im Beenden-Popup
   (rot, wenn die Buchung das Restbudget übersteigt). Anzeige „Rest x h von y h“; gelb = knapp
   (unter 10 % des Plans, mindestens 8 h, höchstens 40 h), rot = aufgebraucht. In der Vorgangsauswahl

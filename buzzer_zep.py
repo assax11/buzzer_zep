@@ -1641,9 +1641,35 @@ def task_budgets(extra=None):
             cand.append({"plan": p["plan"], "rest": p["plan"] - p["ist"] - pend_p.get(t["pid"], 0.0),
                          "scope": "project"})
         if cand:
-            out[tid] = min(cand, key=lambda c: c["rest"])
+            out[tid] = dict(min(cand, key=lambda c: c["rest"]),
+                            own=next((c for c in cand if c["scope"] == "task"), None),
+                            proj=next((c for c in cand if c["scope"] == "project"), None))
     fetched = datetime.fromisoformat(b["fetched"]) if b.get("fetched") else None
     return out, fetched
+
+
+def project_budget(p, budgets):
+    """Restbudget eines Projekts für die Projektauswahl: ein Vorgang -> dessen Budget; mehrere ->
+    Summe der eingeblendeten Vorgänge mit eigenem Budget (sum=True), höchstens aber der Rest des
+    Gesamtprojekts. Ein aufgebrauchter Einzelvorgang macht die Zeile mindestens gelb (warn=True)."""
+    tasks = p.get("tasks", [])
+    if len(tasks) > 1:
+        tasks = [t for t in tasks if not t.get("hidden")] or tasks
+    bs = [budgets[str(t["id"])] for t in tasks if str(t["id"]) in budgets]
+    if not bs:
+        return None
+    if len(tasks) == 1:
+        return dict(bs[0])
+    own = [b["own"] for b in bs if b.get("own")]
+    proj = next((b["proj"] for b in bs if b.get("proj")), None)
+    res = None
+    if own:
+        res = {"plan": sum(b["plan"] for b in own), "rest": sum(b["rest"] for b in own), "scope": "task",
+               "sum": len(own) > 1}
+    if proj and (res is None or proj["rest"] < res["rest"]):
+        res = dict(proj)
+    res["warn"] = any(budget_level(b) == "over" for b in own)
+    return res
 
 
 def budget_level(b, rest=None):
@@ -3408,10 +3434,14 @@ class App:
         self.led.set(*YELLOW)
         budgets, _ = task_budgets()
 
-        def badge(p):                            # nur Projekte mit genau einem Vorgang (ohne 2. Popup)
-            tasks = p.get("tasks", [])
-            b = budgets.get(str(tasks[0]["id"])) if len(tasks) == 1 else None
-            return (fmt_rest(b), budget_level(b)) if b else None
+        def badge(p):                            # Restbudget des Projekts (bei mehreren Vorgängen: Summe)
+            b = project_budget(p, budgets)
+            if not b:
+                return None
+            lvl = budget_level(b)
+            if lvl == "ok" and b.get("warn"):
+                lvl = "low"                      # ein einzelner Vorgang ist schon aufgebraucht
+            return ("Σ " if b.get("sum") else "") + fmt_rest(b), lvl
         self.picker.open("Projekt wählen", items, pre, self.chose_project, geo_key="picker_project",
                          on_toggle=self.toggle_project,
                          badge=badge if any(badge(p) for p in self.projects) else None)
