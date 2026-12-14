@@ -8,7 +8,7 @@
 - Jeder Ring fasst das Soll: zuerst füllen die **fakturierbaren Stunden (grün)**, danach die
   **nicht fakturierbaren (gelb)** – erst den äußeren Ring, **Überstunden** dann den inneren Ring.
   Beispiel 7,5 h fakturierbar + 1,5 h nicht: außen 7,5 h grün + 0,5 h gelb, innen 1 h gelb.
-- Mitte: fakturierbare Stunden, „von x h · y %“ und ggf. „+x h Überstunden“; Legende darunter.
+- Mitte: fakturierbare Stunden und Prozent; darunter Soll, ggf. „+x h Überstunden“ und Legende.
 - Fakturierbarkeit wie in ZEP je Vorgang und Tätigkeit: der Projektabgleich liest die Voreinstellung
   aus dem Dialog „Projektzeit erfassen“ (`fakturierbarkeitNachVorgangUndTaetigkeit`) und speichert sie
   als `fakt` in `projects.json`. Neue Buchungen schreiben den passenden Wert in die Spalte `billable`.

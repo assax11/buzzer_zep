@@ -3061,7 +3061,7 @@ class Overview:
                                     b["raw"].get("billable", "ja") != "nein"))
         cfg = self.app.cfg
         target = float(cfg.get("faktura_month_h", 160) if view == "month" else cfg.get("faktura_day_h", 8))
-        fcv = tk.Canvas(left, width=260, height=280, bg=self.BG, highlightthickness=0)
+        fcv = tk.Canvas(left, width=260, height=320, bg=self.BG, highlightthickness=0)
         fcv.pack(pady=(14, 0))
         self.draw_fakt(fcv, billed, target, total - billed, unknown=not idx)
 
@@ -3407,15 +3407,21 @@ class Overview:
         if over > 0.001:
             ri, wi = ro - wo / 2 - 12, 12
             ring(ri, wi, [(g_in / t, GREEN), (y_in / t, YELLOW)])
+        # In der Mitte nur das Wichtigste (passt auch bei Windows-Schriftskalierung in den Ring),
+        # Soll und Überstunden stehen unter dem Ring.
         pct = billed / t * 100
-        cv.create_text(c, cy - 14, text=fmt_h(billed), font=("Helvetica", 18, "bold"), fill="#1b1b1b")
-        cv.create_text(c, cy + 9, text=f"von {fmt_h(target)}  ·  {pct:.0f} %", font=("Helvetica", 11),
-                       fill="#5f6b5f")
-        if over > 0.001:
-            cv.create_text(c, cy + 27, text=f"+{fmt_h(over)} Überstunden", font=("Helvetica", 10, "bold"),
-                           fill=ORANGE)
-        # Legende
+        cv.create_text(c, cy - 9, text=fmt_h(billed), font=("Helvetica", 16, "bold"), fill="#1b1b1b")
+        cv.create_text(c, cy + 13, text=f"{pct:.0f} %", font=("Helvetica", 11, "bold"),
+                       fill=GREEN if pct >= 99.95 else "#5f6b5f")
         y = top + size + 14
+        cv.create_text(c, y, text=f"Soll {fmt_h(target)}", font=("Helvetica", 11), fill="#5f6b5f")
+        y += 18
+        if over > 0.001:
+            cv.create_text(c, y, text=f"+{fmt_h(over)} Überstunden", font=("Helvetica", 11, "bold"),
+                           fill=ORANGE)
+            y += 18
+        # Legende
+        y += 6
         items = [(GREEN, f"fakturierbar {fmt_h(billed)}")]
         if other > 0.001:
             items.append((YELLOW, f"nicht fakturierbar {fmt_h(other)}"))
