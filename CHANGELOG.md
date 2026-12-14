@@ -2,6 +2,12 @@
 
 ## Noch nicht veröffentlicht
 
+### Neu: Bedienung per Taste (ohne Hardware)
+- `"hotkey": "F10"` in `config.json` (Standard F10, auch z. B. `"ctrl+alt+z"`, `""` = aus) wirkt global
+  wie der Druck auf den Drehknopf (einfach/doppelt). Windows über RegisterHotKey ohne Zusatzpaket,
+  macOS/Linux über das optionale Paket `pynput`. Danach bekommt das Popup den Fokus (Pfeile/Enter/Esc).
+- Start auch ohne angelernten Knopf möglich; „Warte auf timeBuzzer“ steht nur noch einmal im Log.
+
 ### Neu: Faktura-Anzeige in der Übersicht
 - Zweiter Ring unter der Kreisgrafik in Tages- und Monatsansicht: fakturierbare Stunden gegen das
   Soll (8 h pro Tag, 160 h pro Monat; `faktura_day_h` / `faktura_month_h` in `config.json`).

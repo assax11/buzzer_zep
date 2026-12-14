@@ -3558,8 +3558,76 @@ class Shapes:
         self.cv._shapes_img = img                 # Referenz halten, sonst verschwindet das Bild
 
 
+# =========================================================================== Taste
+class HotKey(threading.Thread):
+    """Globale Taste (config "hotkey", Standard F10) wirkt wie ein Druck auf den Drehknopf –
+    zur Bedienung ohne Hardware. Auch mit Zusatztasten, z. B. "ctrl+alt+z".
+    Windows: RegisterHotKey (ohne Zusatzpaket, wirkt egal welches Programm vorne ist).
+    macOS/Linux: über das optionale Paket pynput (macOS: Bedienungshilfen-Recht nötig).
+    Der Druck landet in einer Queue, die App.poll im Tk-Thread abarbeitet."""
+    MODS = {"ctrl": ("<ctrl>", 0x2), "control": ("<ctrl>", 0x2), "strg": ("<ctrl>", 0x2),
+            "alt": ("<alt>", 0x1), "shift": ("<shift>", 0x4), "umschalt": ("<shift>", 0x4),
+            "win": ("<cmd>", 0x8), "cmd": ("<cmd>", 0x8), "super": ("<cmd>", 0x8)}
+    NAMED = {"pause": 0x13, "insert": 0x2D, "einfg": 0x2D, "home": 0x24, "pos1": 0x24, "end": 0x23,
+             "ende": 0x23, "scrolllock": 0x91, "rollen": 0x91}
+
+    def __init__(self, spec, q):
+        super().__init__(daemon=True)
+        self.spec, self.q = spec, q
+
+    def parse(self):
+        """'ctrl+F10' -> ([Modifikatoren], Taste); Taste klein geschrieben"""
+        parts = [x.strip().lower() for x in str(self.spec).split("+") if x.strip()]
+        if not parts or any(x not in self.MODS for x in parts[:-1]):
+            raise ValueError(f"Taste „{self.spec}“ nicht verstanden")
+        return parts[:-1], parts[-1]
+
+    def run(self):
+        try:
+            mods, key = self.parse()
+            (self.run_windows if sys.platform == "win32" else self.run_pynput)(mods, key)
+        except Exception as e:
+            log(f"⚠ Taste „{self.spec}“ nicht aktiv: {e}")
+
+    def run_windows(self, mods, key):
+        import ctypes
+        from ctypes import wintypes
+        if key in self.NAMED:
+            vk = self.NAMED[key]
+        elif re.fullmatch(r"f([1-9]|1\d|2[0-4])", key):
+            vk = 0x70 + int(key[1:]) - 1
+        elif re.fullmatch(r"[a-z0-9]", key):
+            vk = ord(key.upper())
+        else:
+            raise ValueError(f"Taste „{key}“ unbekannt")
+        flags = 0x4000                           # MOD_NOREPEAT: Gedrückthalten zählt einmal
+        for m in mods:
+            flags |= self.MODS[m][1]
+        user32 = ctypes.windll.user32
+        if not user32.RegisterHotKey(None, 1, flags, vk):
+            raise OSError("schon von einem anderen Programm belegt")
+        log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0312:            # WM_HOTKEY
+                self.q.put("press")
+
+    def run_pynput(self, mods, key):
+        try:
+            from pynput import keyboard
+        except ImportError:
+            raise OSError("Paket pynput fehlt (pip install pynput)")
+        k = f"<{key}>" if len(key) > 1 else key
+        combo = "+".join([self.MODS[m][0] for m in mods] + [k])
+        log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
+        with keyboard.GlobalHotKeys({combo: lambda: self.q.put("press")}) as h:
+            h.join()
+
+
 # =========================================================================== App
 def is_button(msg, button):
+    if not button:                               # ohne Hardware: nur die Taste
+        return False
     if button["type"] == "note_on":
         return msg.type == "note_on" and msg.note == button["number"] and msg.velocity > 0
     return (msg.type == "control_change" and msg.control == button["number"]
@@ -3578,7 +3646,14 @@ class App:
         self.cfg = cfg
         global BACKUP_KEEP
         BACKUP_KEEP = int(cfg.get("backup_keep", BACKUP_KEEP))
-        self.button = cfg.get("button") or sys.exit("Kein Knopf konfiguriert – zuerst --learn ausführen.")
+        self.button = cfg.get("button")
+        hotkey = cfg.get("hotkey", "F10")
+        if not self.button and not hotkey:
+            sys.exit("Kein Knopf konfiguriert – zuerst --learn ausführen oder \"hotkey\" setzen.")
+        self.key_q = queue.Queue()
+        if hotkey:
+            HotKey(hotkey, self.key_q).start()
+        self.waiting_logged = False
         self.data = load_json(PROJECTS_FILE, {"projects": []})
         self.projects = self.data.setdefault("projects", [])
         self.picker = Picker(self.root)
@@ -3603,8 +3678,11 @@ class App:
         needle = self.cfg.get("midi_name", "timeBuzzer")
         name = find_port(mido.get_input_names(), needle)
         if not name:
-            log("Warte auf timeBuzzer …")
+            if not self.waiting_logged:          # nur einmal – ohne Hardware läuft es per Taste
+                self.waiting_logged = True
+                log("Warte auf timeBuzzer … (Bedienung per Taste möglich)")
             return
+        self.waiting_logged = False
         self.pin = mido.open_input(name)
         out = find_port(mido.get_output_names(), needle)
         self.pout = mido.open_output(out) if out else None
@@ -3626,6 +3704,13 @@ class App:
         self.led = Led()
 
     def poll(self):
+        while not self.key_q.empty():            # globale Taste = Knopfdruck
+            self.key_q.get_nowait()
+            now = time.monotonic()
+            if now - self.last_press >= self.cfg.get("bounce_s", 0.08):
+                self.last_press = now
+                self.press()
+                self.root.after(150, self.focus_popup)
         try:
             if not self.pin:
                 self.connect()
@@ -3648,6 +3733,17 @@ class App:
             log(f"MIDI-Verbindung verloren ({e})")
             self.disconnect()
         self.root.after(20, self.poll)
+
+    def focus_popup(self):
+        """Nach der Taste: offenes Popup nach vorn holen, damit Pfeiltasten/Enter/Esc sofort wirken."""
+        try:
+            if self.picker.is_open():
+                self.picker.win.focus_force()
+                (self.picker.entry or self.picker.tree).focus_set()
+            elif self.overview.is_open():
+                self.overview.win.focus_force()
+        except Exception:
+            pass
 
     def drain(self):
         if self.pin:

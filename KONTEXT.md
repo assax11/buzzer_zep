@@ -57,6 +57,8 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 - Faktura-Ring in Tages- und Monatsansicht: Soll 8 h/Tag, 160 h/Monat (`faktura_day_h`/`faktura_month_h`);
   erst fakturierbar (grün), dann nicht fakturierbar (gelb); außen bis Soll, Überstunden im inneren Ring;
   nur fakturierbare Vorgänge zählen (Fakturierbarkeit wie in ZEP).
+- Taste statt Knopf: `hotkey` (Standard F10) global = Knopfdruck; Windows `RegisterHotKey` (ctypes,
+  eigener Thread mit GetMessage-Schleife, Queue → `App.poll`), macOS/Linux `pynput` (optional).
 - Backup: täglich, vor dem ersten Schreibzugriff des Tages, Ordner `backup/` (wird angelegt),
   `backup_keep` (Default 10) = die letzten n **Tage mit Änderungen** (nicht Kalendertage).
 
