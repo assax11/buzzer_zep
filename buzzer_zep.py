@@ -214,8 +214,27 @@ def booking_slot(start, end, minutes, last_end=None):
     return s, s + n * step
 
 
-def build_entries(start, end, cfg, note, sel, location=None):
+def fakt_index(data):
+    """Vorgangs-ID -> {Tätigkeit: Code} aus projects.json (Feld "fakt", beim Projektabgleich aus ZEP
+    gelesen). Code wie in ZEP: Code % 2 = fakturierbar voreingestellt, Code >= 2 = fest vorgegeben."""
+    return {str(t["id"]): t["fakt"] for p in (data or {}).get("projects", [])
+            for t in p.get("tasks", []) if t.get("fakt")}
+
+
+def is_billable(idx, tid, act, fallback=True):
+    """Fakturierbarkeit einer Buchung wie ZEP sie voreinstellt. Ohne ZEP-Daten zum Vorgang gilt
+    fallback (z. B. die Spalte billable aus der CSV); fehlt nur die Tätigkeit, wie ZEP: fakturierbar."""
+    m = idx.get(str(tid))
+    if not m:
+        return fallback
+    code = m.get(str(act))
+    return True if code is None else bool(int(code) % 2)
+
+
+def build_entries(start, end, cfg, note, sel, location=None, data=None):
     b = cfg["booking"]
+    act = sel.get("activity_id") or b.get("activity_id") or ""
+    billable = is_billable(fakt_index(data), sel.get("task_id", ""), act, b.get("billable", True))
     entries, cur = [], start
     while cur < end:
         nxt = (cur + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -226,8 +245,8 @@ def build_entries(start, end, cfg, note, sel, location=None):
             "to": "23:59:59" if seg_end == nxt else seg_end.strftime("%H:%M:%S"),
             "project_id": sel.get("project_id", ""),
             "project_task_id": sel.get("task_id", ""),
-            "activity_id": sel.get("activity_id") or b.get("activity_id") or "",
-            "billable": b.get("billable", True),
+            "activity_id": act,
+            "billable": billable,
             "work_location": location or b.get("work_location", "remote"),
         }
         if note:
@@ -1551,11 +1570,19 @@ ZEP_STRUCT_JS = """async (known) => {
     }
     const opts = [...el('vorgangId').options].filter(o => o.value);
     const name = {}; opts.forEach(o => name[o.value] = o.text.trim());
+    // ZEP liefert im Formular je Vorgang und Tätigkeit die Fakturierbarkeit (Code 0–3)
+    let fakt = {};
+    try {
+      const src = [...F().querySelectorAll('script')].map(x => x.textContent).join('\\n');
+      const m = src.match(/fakturierbarkeitNachVorgangUndTaetigkeit\\s*=\\s*(\\{[\\s\\S]*?\\});/);
+      if (m) fakt = JSON.parse(m[1]);
+    } catch (x) {}
     const tasks = [];
     for (const o of opts) {
       if (!/treetable_leaf/.test(o.dataset.indentImages || '')) continue;     // nur unterste Ebene
       const parents = (o.dataset.parentIds || '').split(',').filter(x => x && x !== '_root').reverse();
       const t = {id: Number(o.value), name: o.text.trim(), path: parents.map(x => name[x] || x).join(' / ')};
+      if (fakt[o.value]) t.fakt = fakt[o.value];
       if (!known.includes(t.id)) {
         const old = F();
         el('vorgangId').value = o.value; zepFormElement(el('vorgangId')).refreshForm();
@@ -1681,6 +1708,8 @@ def merge_projects(data, zep, default_act="10"):
                         t["label"] = auto
                     else:
                         t.pop("label", None)
+            if zt.get("fakt"):
+                t["fakt"] = {str(k): int(v) for k, v in zt["fakt"].items()}
             tasks.append(t)
         ids = {zt["id"] for zt in zp["tasks"]}
         changes += [f"Vorgang entfällt: {code} / {t.get('label') or t['name']}"
@@ -2768,7 +2797,9 @@ class BookingEditor:
                "task": t.get("label") or t["name"],
                "note": self.e_note.get().strip(),
                "project_id": p["id"], "project_task_id": t["id"], "activity_id": act,
-               "billable": self.raw.get("billable") or ("ja" if b.get("billable", True) else "nein"),
+               "billable": "ja" if is_billable(fakt_index(self.app.data), t["id"], act,
+                                               self.raw.get("billable", "ja") != "nein"
+                                               if self.raw else b.get("billable", True)) else "nein",
                "work_location": self.loc}
         try:
             save_booking(row, self.bk)
@@ -3023,6 +3054,16 @@ class Overview:
         canvas = tk.Canvas(left, width=260, height=260, bg=self.BG, highlightthickness=0)
         canvas.pack()
         self.draw_pie(canvas, [(e["hours"], self.color_for(pid)) for pid, e in parts], total)
+        # Faktura: fakturierbare Stunden gegen das Soll (Tag 8 h, Monat 160 h; config.json)
+        idx = fakt_index(self.app.data)
+        billed = sum(b["hours"] for b in rows
+                     if is_billable(idx, b["raw"].get("project_task_id"), b["raw"].get("activity_id"),
+                                    b["raw"].get("billable", "ja") != "nein"))
+        cfg = self.app.cfg
+        target = float(cfg.get("faktura_month_h", 160) if view == "month" else cfg.get("faktura_day_h", 8))
+        fcv = tk.Canvas(left, width=260, height=262, bg=self.BG, highlightthickness=0)
+        fcv.pack(pady=(14, 0))
+        self.draw_fakt(fcv, billed, target, total - billed, unknown=not idx)
 
         scroll = ScrollFrame(main)
         scroll.outer.pack(side="left", fill="both", expand=True, anchor="n")
@@ -3327,6 +3368,49 @@ class Overview:
         tk.Frame(parent, width=10, bg="#ffffff").grid(row=0, column=len(headers), sticky="ns")
         for c in range(len(headers)):
             parent.columnconfigure(c, weight=1 if c in (2, 3, 4) else 0)
+
+    @staticmethod
+    def draw_fakt(cv, billed, target, other, unknown=False, size=200):
+        """Faktura-Ring: äußerer Ring = fakturierte Stunden bis zum Soll (grün), innerer Ring =
+        Stunden über dem Soll (orange; ein voller Kreis = noch einmal das Soll)."""
+        GREEN, ORANGE, TRACK = "#2e7d32", "#ef8f00", "#e4e8e4"
+        w = 260
+        c, top = w / 2, 26
+        cy = top + size / 2
+        cv.create_text(c, 10, text="Faktura", font=("Helvetica", 13, "bold"), fill="#1b1b1b")
+
+        def ring(r, width, frac, color):
+            box = (c - r, cy - r, c + r, cy + r)
+            cv.create_oval(*box, outline=TRACK, width=width)
+            if frac <= 0:
+                return
+            if frac >= 0.999:
+                cv.create_oval(*box, outline=color, width=width)
+            else:
+                cv.create_arc(*box, start=90, extent=-360 * frac, style="arc", outline=color, width=width)
+
+        ro, wo = size / 2 - 11, 22
+        ring(ro, wo, min(billed / target, 1) if target else 0, GREEN)
+        over = billed - target
+        if over > 0.001:
+            ri, wi = ro - wo / 2 - 12, 12
+            ring(ri, wi, min(over / target, 1), ORANGE)
+        pct = billed / target * 100 if target else 0
+        cv.create_text(c, cy - 12, text=fmt_h(billed), font=("Helvetica", 18, "bold"), fill="#1b1b1b")
+        if over > 0.001:
+            cv.create_text(c, cy + 13, text=f"+{fmt_h(over)} über Soll", font=("Helvetica", 11, "bold"),
+                           fill=ORANGE)
+        else:
+            cv.create_text(c, cy + 13, text=f"von {fmt_h(target)}  ·  {pct:.0f} %",
+                           font=("Helvetica", 11), fill="#5f6b5f")
+        y = top + size + 14
+        if other > 0.001:
+            cv.create_text(c, y, text=f"nicht fakturierbar: {fmt_h(other)}", font=("Helvetica", 11),
+                           fill="#5f6b5f")
+            y += 18
+        if unknown:
+            cv.create_text(c, y, text="⚠ Fakturierbarkeit noch nicht aus ZEP geladen",
+                           font=("Helvetica", 10), fill="#b26a00")
 
     @staticmethod
     def draw_pie(cv, parts, total, size=250):
@@ -3876,7 +3960,7 @@ class App:
 
     def book(self, s, e, sel, note, location=None, start=None):
         log(f"■ Buchung: {s:%H:%M}–{e:%H:%M} ({fmt_hours(e - s)})")
-        entries = build_entries(s, e, self.cfg, note, sel, location)
+        entries = build_entries(s, e, self.cfg, note, sel, location, self.data)
         try:
             append_csv(entries, sel)
         except OSError as err:                  # z. B. buchungen.csv in Excel geöffnet

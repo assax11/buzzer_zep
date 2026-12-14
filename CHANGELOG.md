@@ -1,5 +1,18 @@
 # Changelog
 
+## Noch nicht veröffentlicht
+
+### Neu: Faktura-Anzeige in der Übersicht
+- Zweiter Ring unter der Kreisgrafik in Tages- und Monatsansicht: fakturierbare Stunden gegen das
+  Soll (8 h pro Tag, 160 h pro Monat; `faktura_day_h` / `faktura_month_h` in `config.json`).
+- Äußerer Ring grün bis zum Soll, **innerer oranger Ring für Stunden über dem Soll**
+  (ein voller Kreis = noch einmal das Soll); Mitte: Stunden und Prozent bzw. „+x h über Soll“.
+- Darunter die nicht fakturierbaren Stunden.
+- Fakturierbarkeit wie in ZEP je Vorgang und Tätigkeit: der Projektabgleich liest die Voreinstellung
+  aus dem Dialog „Projektzeit erfassen“ (`fakturierbarkeitNachVorgangUndTaetigkeit`) und speichert sie
+  als `fakt` in `projects.json`. Neue Buchungen schreiben den passenden Wert in die Spalte `billable`.
+- Solange noch kein Abgleich gelaufen ist, zählt die Spalte `billable` (bisher immer „ja“), mit Hinweis.
+
 ## Release 0.7 – 10.12.2026
 
 Änderungen seit Release 0.6.

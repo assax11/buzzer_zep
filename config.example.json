@@ -30,5 +30,7 @@
   "zep_url": "https://www.zep-online.de/zepnatuvion/view/index.php",
   "zep_browser": "msedge",
   "zep_arrange": true,
-  "backup_keep": 10
+  "backup_keep": 10,
+  "faktura_day_h": 8,
+  "faktura_month_h": 160
 }

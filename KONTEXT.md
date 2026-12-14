@@ -54,6 +54,8 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   des Tages angehakt (budget.json `fetched` ≠ heute), danach aus; gibt es nichts zu übertragen,
   holt der Hauptknopf nur Projekte/Budgets.
   Dabei gleich `projects.json` automatisch aktualisieren. André sieht die Vorgangstabelle aller Projekte.
+- Faktura-Ring in Tages- und Monatsansicht: Soll 8 h/Tag, 160 h/Monat; Überstunden als innerer Ring;
+  nur fakturierbare Vorgänge zählen (Fakturierbarkeit wie in ZEP).
 - Backup: täglich, vor dem ersten Schreibzugriff des Tages, Ordner `backup/` (wird angelegt),
   `backup_keep` (Default 10) = die letzten n **Tage mit Änderungen** (nicht Kalendertage).
 
@@ -105,6 +107,13 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   `popupvon`/`popup_projektId` usw. (Resolver `el(n)` probiert `n`, `popup`+n, `popup_`+n); action enthält `objectId=`.
 - Datum: `zepDatumAuswahl('[data-zep-instance="…"]').setDate(new Date(y,m-1,d))`;
   Projekt/Vorgang: Wert setzen + `zepFormElement(el).refreshForm()`.
+- Fakturierbarkeit: Im Formular steht `var fakturierbarkeitNachVorgangUndTaetigkeit =
+  {Vorgang: {Tätigkeit: Code}}` (Script im Formular, wird bei refreshForm je Projekt neu geliefert).
+  Code % 2 = Checkbox `fakturierbar` voreingestellt, Code >= 2 = fest (gesperrt). Wird in
+  `ZEP_STRUCT_JS` gelesen und als `fakt` je Vorgang in `projects.json` gespeichert; `fakt_index()` /
+  `is_billable()` werten es aus. Die Spalte `col-fakturierbar` der Projekt-Vorgangstabelle ist nur ein
+  Einstellungs-Knopf (immer gleiches Icon) und taugt nicht dafür. Hinweis: ZEP stellt auch interne
+  Projekte wie Presales (DE4400), AOI (DE9987) und Weiterbildung als fakturierbar voreinstellbar (Code 1) ein.
 - Löschen: Link „Projektzeit löschen“ → **eigenes Popup** `.zep-confirmpopup` (`#popup-message`,
   `input.confirm-button` kurz disabled) – **kein** Browser-`confirm()`.
 - Woche: `#calendar-btn-prev`/`#calendar-btn-next`.

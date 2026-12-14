@@ -12,6 +12,13 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Doppelklick:** Übersicht *Tag* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik;
   mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern. Zeitstrahl: Maus über einem Block zeigt
   von–bis, Dauer und Bemerkung; Klick markiert die zugehörige Zeile in der Tabelle
+- **Faktura (Tag und Monat):** zweiter Ring unter der Kreisgrafik – fakturierbare Stunden gegen das
+  Soll (`faktura_day_h` 8 h, `faktura_month_h` 160 h in `config.json`). Äußerer grüner Ring =
+  Fortschritt bis zum Soll, innerer oranger Ring = Stunden darüber (voller Kreis = noch einmal das
+  Soll), darunter die nicht fakturierbaren Stunden. Ob eine Buchung fakturierbar ist, entscheidet
+  wie in ZEP der Vorgang mit der Tätigkeit (Voreinstellung aus dem Dialog „Projektzeit erfassen“,
+  beim Projektabgleich als `fakt` in `projects.json` gespeichert). Ohne diese Daten zählt die
+  Spalte `billable` der CSV.
 - **Tagesansicht bearbeiten (Maus):** Zeile anklicken = Buchung bearbeiten (Projekt, Vorgang,
   Datum, Von/Bis/Dauer – rechnen sich gegenseitig nach –, Einsatzort, Bemerkung);
   „＋ Buchung hinzufügen“ für Nachträge; ✕ = löschen
@@ -31,7 +38,7 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   Angehakt liest das Programm nach dem Übertrag nur lesend
   - die buchbaren Projekte und untersten Vorgänge aus dem Dialog „Projektzeit erfassen“ und gleicht
     `projects.json` ab (neue kommen eingeblendet dazu, nicht mehr buchbare fallen weg, Namen/Pfade
-    werden aktualisiert; ausgeblendete Einträge, eigene Labels und Tätigkeiten bleiben;
+    werden aktualisiert, ebenso die Fakturierbarkeit je Vorgang; ausgeblendete Einträge, eigene Labels und Tätigkeiten bleiben;
     Sicherung `backup/projects_JJJJ-MM-TT.json`),
   - Plan- und Ist-Stunden je Vorgang und Gesamtprojekt von den Projektseiten (Abschnitt „Vorgänge“,
     Ist = alle Mitarbeiter) nach `budget.json` (nur eingeblendete Projekte).
