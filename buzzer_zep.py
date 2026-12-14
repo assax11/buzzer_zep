@@ -3716,8 +3716,10 @@ class App:
         if not self.button and not hotkey:
             sys.exit("Kein Knopf konfiguriert – zuerst --learn ausführen oder \"hotkey\" setzen.")
         self.key_q = queue.Queue()
-        if hotkey:
-            HotKey(hotkey, self.key_q).start()
+        self.hotkey = None
+        if hotkey:      # Objekt behalten: am Mac hängt der Carbon-Rückruf daran (sonst Absturz)
+            self.hotkey = HotKey(hotkey, self.key_q)
+            self.hotkey.start()
         self.waiting_logged = False
         self.data = load_json(PROJECTS_FILE, {"projects": []})
         self.projects = self.data.setdefault("projects", [])
