@@ -12,6 +12,7 @@
 - Fakturierbarkeit wie in ZEP je Vorgang und Tätigkeit: der Projektabgleich liest die Voreinstellung
   aus dem Dialog „Projektzeit erfassen“ (`fakturierbarkeitNachVorgangUndTaetigkeit`) und speichert sie
   als `fakt` in `projects.json`. Neue Buchungen schreiben den passenden Wert in die Spalte `billable`.
+- **Monatsübersicht:** Restbudget der im Monat gebuchten Vorgänge unter jedem Projekt (wie in der Tagesansicht).
 - Kreisgrafiken unter Windows mit Kantenglättung (über Pillow, `pip install pillow`).
 - Solange noch kein Abgleich gelaufen ist, zählt die Spalte `billable` (bisher immer „ja“), mit Hinweis.
 

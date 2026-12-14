@@ -48,7 +48,7 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   In Projekt- und Vorgangsauswahl als kleines farbiges Kästchen „xx von yy h“ (grün = ok, gelb = knapp,
   rot = aufgebraucht). Projektauswahl: bei mehreren Vorgängen Summe der
   eingeblendeten Vorgänge mit eigenem Budget, höchstens der Rest des Gesamtprojekts),
-  in der Tagesübersicht unter jeder Projektüberschrift und im Beenden-Popup
+  in der Tages- und Monatsübersicht unter jedem Projekt (je gebuchtem Vorgang) und im Beenden-Popup
   (rot, wenn die Buchung das Restbudget übersteigt). Anzeige „Rest x h von y h“; gelb = knapp
   (unter 10 % des Plans, mindestens 8 h, höchstens 40 h), rot = aufgebraucht. In der Vorgangsauswahl
   erscheint dann oben ein Warnhinweis.

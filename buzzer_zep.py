@@ -3079,10 +3079,19 @@ class Overview:
                 self.add_button(right).pack(pady=(0, 20))
             return
         if view == "month":
+            budgets = task_budgets()[0]
+            extra = []                  # Restbudget der im Monat gebuchten Vorgänge je Projekt
+            for pid, _ in parts:
+                seen = {}
+                for bk in rows:
+                    tid = str(bk["raw"].get("project_task_id") or "")
+                    if bk["pid"] == pid and tid in budgets and tid not in seen:
+                        seen[tid] = bk["task"]
+                extra.append([(name, budgets[tid]) for tid, name in seen.items()])
             self.table(right, ["", "Projekt", "", "Stunden", "Anteil"],
                        [(self.color_for(pid), *split_name(e["project"]), fmt_h(e["hours"]),
                          f"{e['hours'] / total * 100:.0f} %" if total else "–") for pid, e in parts],
-                       footer=("", "Summe", "", fmt_h(total), "100 %"))
+                       footer=("", "Summe", "", fmt_h(total), "100 %"), extra=extra)
         else:
             groups = {}
             # Reihenfolge: erste Buchung des Tages zuerst; vorgemerkte Löschungen an ihrer
@@ -3339,7 +3348,8 @@ class Overview:
         parent.master.bind("<Configure>", rewrap, add="+")
         parent.after_idle(rewrap)
 
-    def table(self, parent, headers, rows, footer):
+    def table(self, parent, headers, rows, footer, extra=None):
+        """Monatstabelle; extra[i] = [(Vorgang, Budget), ...] -> Zeile „Restbudget“ unter Projekt i."""
         import tkinter as tk
         num_cols = {i for i, h in enumerate(headers) if h in ("Stunden", "Anteil")}
         for c, h in enumerate(headers):
@@ -3347,8 +3357,10 @@ class Overview:
                      anchor="e" if c in num_cols else "w").grid(
                 row=0, column=c, sticky="ew", padx=(14 if c == 0 else 8, 14 if c == len(headers) - 1 else 8),
                 pady=(10, 4))
-        for r, row in enumerate(rows, start=1):
-            bg = "#f4f7f4" if r % 2 == 0 else "#ffffff"
+        r = 0
+        for i, row in enumerate(rows):
+            r += 1
+            bg = "#f4f7f4" if i % 2 == 1 else "#ffffff"
             last = len(headers) - 1
             tk.Label(parent, text="■", font=("Helvetica", 17), fg=row[0], bg=bg).grid(
                 row=r, column=0, sticky="nsew", ipadx=12)
@@ -3358,7 +3370,21 @@ class Overview:
                     row=r, column=c, sticky="nsew", ipadx=8, ipady=7)
                 if c == last:   # rechter Rand
                     tk.Frame(parent, width=10, bg=bg).grid(row=r, column=c + 1, sticky="ns")
-        r = len(rows) + 1
+            subs = (extra or [None] * len(rows))[i]
+            if subs:                    # wie in der Tagesansicht, gleicher Hintergrund wie die Zeile
+                r += 1
+                line = tk.Frame(parent, bg=bg)
+                line.grid(row=r, column=0, columnspan=len(headers) + 1, sticky="nsew")
+                tk.Label(line, text="Restbudget", font=Picker.FONT_SMALL, fg="#5f6b5f", bg=bg).grid(
+                    row=0, column=0, sticky="nw", padx=(52, 0), pady=(0, 6))
+                for k, (name, b) in enumerate(subs):
+                    lvl = budget_level(b)
+                    txt = f"{'⚠ ' if lvl == 'over' else ''}{name}:  {fmt_h(b['rest']).replace('-', '−')}" \
+                          f"  von {fmt_h(b['plan'])}" + ("  (Projekt)" if b["scope"] == "project" else "")
+                    tk.Label(line, text=txt, fg=BUDGET_COLORS[lvl], bg=bg, anchor="w",
+                             font=(Picker.FONT[0], 13, "bold" if lvl != "ok" else "normal")).grid(
+                        row=k, column=1, sticky="w", padx=(14, 0), pady=(0, 6 if k == len(subs) - 1 else 0))
+        r += 1
         tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=len(headers),
                                                        sticky="ew", padx=10, pady=(4, 0))
         for c, val in enumerate(footer):
