@@ -3381,21 +3381,20 @@ class Overview:
         w = 260
         c, top = w / 2, 26
         cy = top + size / 2
-        cv.create_text(c, 10, text="Faktura", font=("Helvetica", 13, "bold"), fill="#1b1b1b")
+        sh = Shapes(cv, int(cv.cget("width")), int(cv.cget("height")), Overview.BG)
 
         def ring(r, width, segs):
             """segs = [(Anteil am Ring 0..1, Farbe), ...] im Uhrzeigersinn ab 12 Uhr"""
             box = (c - r, cy - r, c + r, cy + r)
-            cv.create_oval(*box, outline=TRACK, width=width)
+            sh.oval(box, outline=TRACK, width=width)
             start = 90.0
             for frac, color in segs:
                 if frac <= 0.0005:
                     continue
                 if frac >= 0.9995:
-                    cv.create_oval(*box, outline=color, width=width)
+                    sh.oval(box, outline=color, width=width)
                 else:
-                    cv.create_arc(*box, start=start, extent=-360 * frac, style="arc",
-                                  outline=color, width=width)
+                    sh.arc(box, start, -360 * frac, color, width)
                 start -= 360 * frac
 
         t = max(target, 0.01)
@@ -3409,6 +3408,8 @@ class Overview:
         if over > 0.001:
             ri, wi = ro - wo / 2 - 12, 12
             ring(ri, wi, [(g_in / t, GREEN), (y_in / t, YELLOW)])
+        sh.flush()
+        cv.create_text(c, 10, text="Faktura", font=("Helvetica", 13, "bold"), fill="#1b1b1b")
         # In der Mitte nur das Wichtigste (passt auch bei Windows-Schriftskalierung in den Ring),
         # Soll und Überstunden stehen unter dem Ring.
         pct = billed / t * 100
@@ -3437,27 +3438,98 @@ class Overview:
     def draw_pie(cv, parts, total, size=250):
         c, r = size / 2 + 5, size / 2
         box = (c - r, c - r, c + r, c + r)
+        sh = Shapes(cv, int(cv.cget("width")), int(cv.cget("height")), Overview.BG)
+        labels = []
         if total <= 0:
-            cv.create_oval(*box, fill="#e4e8e4", outline="")
+            sh.oval(box, fill="#e4e8e4")
         else:
             start = 90.0
             for hours, color in parts:
                 ext = -360.0 * hours / total
                 if abs(ext) >= 359.9:
-                    cv.create_oval(*box, fill=color, outline="")
+                    sh.oval(box, fill=color)
                 else:
-                    cv.create_arc(*box, start=start, extent=ext, fill=color, outline="#ffffff",
-                                  width=2, style="pieslice")
+                    sh.slice(box, start, ext, fill=color, outline="#ffffff", width=2)
                 if hours / total >= 0.06:
                     mid = math.radians(start + ext / 2)
-                    cv.create_text(c + r * 0.74 * math.cos(mid), c - r * 0.74 * math.sin(mid),
-                                   text=f"{hours / total * 100:.0f} %", fill="#ffffff",
-                                   font=("Helvetica", 12, "bold"))
+                    labels.append((c + r * 0.74 * math.cos(mid), c - r * 0.74 * math.sin(mid),
+                                   f"{hours / total * 100:.0f} %"))
                 start += ext
         hole = r * 0.48
-        cv.create_oval(c - hole, c - hole, c + hole, c + hole, fill=Overview.BG, outline="")
+        sh.oval((c - hole, c - hole, c + hole, c + hole), fill=Overview.BG)
+        sh.flush()
+        for x, y, text in labels:
+            cv.create_text(x, y, text=text, fill="#ffffff", font=("Helvetica", 12, "bold"))
         cv.create_text(c, c - 9, text=fmt_h(total), font=("Helvetica", 18, "bold"), fill="#1b1b1b")
         cv.create_text(c, c + 16, text="gesamt", font=("Helvetica", 12), fill="#5f6b5f")
+
+
+class Shapes:
+    """Kreisflächen und Ringe für die Übersicht. macOS glättet den Tk-Canvas selbst; unter Windows
+    (und Linux) zeichnet Tk ohne Kantenglättung. Dort werden die Formen mit Pillow in 4-facher
+    Größe gemalt, weich verkleinert und als Bild unter die Texte gelegt. Ohne Pillow: wie bisher.
+    Winkel wie bei Tk: Grad gegen den Uhrzeigersinn ab 3 Uhr, negatives extent = im Uhrzeigersinn."""
+    SS = 4
+
+    def __init__(self, cv, w, h, bg):
+        self.cv, self.w, self.h, self.bg, self.ops = cv, w, h, bg, []
+
+    def oval(self, box, fill="", outline="", width=1):
+        self.ops.append(("oval", box, fill, outline, width, 0, 0))
+
+    def arc(self, box, start, extent, outline, width):
+        self.ops.append(("arc", box, "", outline, width, start, extent))
+
+    def slice(self, box, start, extent, fill, outline="", width=1):
+        self.ops.append(("slice", box, fill, outline, width, start, extent))
+
+    @staticmethod
+    def pillow():
+        if sys.platform == "darwin":
+            return None
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            return Image, ImageDraw, ImageTk
+        except ImportError:
+            if not getattr(Shapes, "_warned", False):
+                Shapes._warned = True
+                log("ℹ Pillow fehlt – Kreisgrafiken ohne Kantenglättung (pip install pillow)")
+            return None
+
+    def flush(self):
+        """Formen ausgeben – vor den Texten aufrufen, damit diese obenauf liegen."""
+        pil = self.pillow()
+        if pil is None:
+            for kind, box, fill, outline, width, start, ext in self.ops:
+                if kind == "oval":
+                    self.cv.create_oval(*box, fill=fill, outline=outline, width=width)
+                elif kind == "arc":
+                    self.cv.create_arc(*box, start=start, extent=ext, style="arc", outline=outline,
+                                       width=width)
+                else:
+                    self.cv.create_arc(*box, start=start, extent=ext, style="pieslice", fill=fill,
+                                       outline=outline, width=width)
+            return
+        Image, ImageDraw, ImageTk = pil
+        k = self.SS
+        im = Image.new("RGB", (int(self.w * k), int(self.h * k)), self.bg)
+        d = ImageDraw.Draw(im)
+        for kind, box, fill, outline, width, start, ext in self.ops:
+            # Tk zeichnet Linien mittig auf den Rand, Pillow nach innen -> Rahmen um width/2 weiten
+            g = width / 2 if outline else 0
+            b = [(box[0] - g) * k, (box[1] - g) * k, (box[2] + g) * k, (box[3] + g) * k]
+            lw = max(1, round(width * k))
+            # Tk-Winkel -> Pillow (im Uhrzeigersinn ab 3 Uhr)
+            a0, a1 = -max(start, start + ext), -min(start, start + ext)
+            if kind == "oval":
+                d.ellipse(b, fill=fill or None, outline=outline or None, width=lw if outline else 0)
+            elif kind == "arc":
+                d.arc(b, a0, a1, fill=outline, width=lw)
+            else:
+                d.pieslice(b, a0, a1, fill=fill, outline=outline or None, width=lw if outline else 0)
+        img = ImageTk.PhotoImage(im.resize((self.w, self.h), Image.LANCZOS), master=self.cv)
+        self.cv.create_image(0, 0, image=img, anchor="nw")
+        self.cv._shapes_img = img                 # Referenz halten, sonst verschwindet das Bild
 
 
 # =========================================================================== App

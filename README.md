@@ -73,6 +73,8 @@ cp projects.example.json projects.json            # eigene Projekte eintragen
 .venv/bin/python buzzer_zep.py
 ```
 
+Für glatte Kreisgrafiken unter Windows `pip install pillow` (macOS glättet selbst; ohne Pillow
+funktioniert alles, nur mit kantigeren Rändern).
 Für den ZEP-Übertrag zusätzlich `pip install playwright` (nutzt den installierten Edge/Chrome,
 kein Browser-Download nötig).
 
