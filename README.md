@@ -15,9 +15,9 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Ohne Hardware – Taste statt Knopf:** `"hotkey": "F10"` (Standard) wirkt überall wie ein Druck auf
   den Drehknopf, auch wenn ein anderes Programm vorne ist: einmal = Erfassung starten/beenden,
   zweimal schnell = Übersicht. In den Popups dann Pfeiltasten, Enter und Esc. Andere Tasten z. B.
-  `"ctrl+alt+z"` oder `"F9"`; `""` schaltet die Taste ab. Windows braucht nichts weiter; macOS
-  braucht `pip install pynput` und das Recht unter *Systemeinstellungen → Datenschutz & Sicherheit →
-  Bedienungshilfen* für Python (F-Tasten am Mac ggf. mit fn drücken). Ohne angelernten Knopf startet
+  `"ctrl+alt+z"` oder `"F9"`; `""` schaltet die Taste ab. Windows und macOS brauchen kein
+  Zusatzpaket und kein besonderes Recht (am Mac F-Tasten ggf. mit fn drücken; Buchstaben gelten nach
+  ihrer Lage auf der US-Tastatur, z. B. ist „z“ dort die Taste mit dem Y). Nur Linux braucht `pynput`. Ohne angelernten Knopf startet
   das Programm trotzdem, solange eine Taste gesetzt ist.
 - **Faktura (Tag und Monat):** zweiter Ring unter der Kreisgrafik – fakturierbare Stunden gegen das
   Soll (`faktura_day_h` 8 h, `faktura_month_h` 160 h in `config.json`). Jeder Ring fasst das Soll:

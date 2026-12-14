@@ -3562,18 +3562,83 @@ class Shapes:
 class HotKey(threading.Thread):
     """Globale Taste (config "hotkey", Standard F10) wirkt wie ein Druck auf den Drehknopf –
     zur Bedienung ohne Hardware. Auch mit Zusatztasten, z. B. "ctrl+alt+z".
-    Windows: RegisterHotKey (ohne Zusatzpaket, wirkt egal welches Programm vorne ist).
-    macOS/Linux: über das optionale Paket pynput (macOS: Bedienungshilfen-Recht nötig).
-    Der Druck landet in einer Queue, die App.poll im Tk-Thread abarbeitet."""
+    Windows: RegisterHotKey (ohne Zusatzpaket, eigener Thread mit Nachrichtenschleife).
+    macOS: Carbon RegisterEventHotKey über ctypes – im Haupt-Thread, ohne Zusatzpaket und ohne
+    Bedienungshilfen-Recht. (pynput stürzt auf aktuellem macOS ab, weil es das Tastaturlayout aus
+    einem Nebenthread abfragt – deshalb dort nicht verwenden.)
+    Linux: optional pynput. Der Druck landet in einer Queue, die App.poll im Tk-Thread abarbeitet."""
     MODS = {"ctrl": ("<ctrl>", 0x2), "control": ("<ctrl>", 0x2), "strg": ("<ctrl>", 0x2),
             "alt": ("<alt>", 0x1), "shift": ("<shift>", 0x4), "umschalt": ("<shift>", 0x4),
             "win": ("<cmd>", 0x8), "cmd": ("<cmd>", 0x8), "super": ("<cmd>", 0x8)}
     NAMED = {"pause": 0x13, "insert": 0x2D, "einfg": 0x2D, "home": 0x24, "pos1": 0x24, "end": 0x23,
              "ende": 0x23, "scrolllock": 0x91, "rollen": 0x91}
 
+    # macOS: virtuelle Tastencodes (Lage auf der Tastatur, US-Belegung) und Carbon-Modifikatoren
+    MAC_KEYS = {"f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
+                "f9": 101, "f10": 109, "f11": 103, "f12": 111, "f13": 105, "f14": 107, "f15": 113,
+                "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90, "home": 115, "pos1": 115,
+                "end": 119, "ende": 119, "insert": 114, "einfg": 114,
+                "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+                "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
+                "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "o": 31,
+                "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46}
+    MAC_MODS = {"ctrl": 0x1000, "control": 0x1000, "strg": 0x1000, "alt": 0x800, "shift": 0x200,
+                "umschalt": 0x200, "win": 0x100, "cmd": 0x100, "super": 0x100}
+
     def __init__(self, spec, q):
         super().__init__(daemon=True)
         self.spec, self.q = spec, q
+
+    def start(self):
+        if sys.platform == "darwin":             # Carbon will den Haupt-Thread, kein eigener Thread
+            try:
+                self.register_mac(*self.parse())
+            except Exception as e:
+                log(f"⚠ Taste „{self.spec}“ nicht aktiv: {e}")
+            return
+        super().start()
+
+    def register_mac(self, mods, key):
+        import ctypes
+        if key not in self.MAC_KEYS:
+            raise ValueError(f"Taste „{key}“ unbekannt")
+        cb = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon")
+
+        class EventTypeSpec(ctypes.Structure):
+            _fields_ = [("eventClass", ctypes.c_uint32), ("eventKind", ctypes.c_uint32)]
+
+        class EventHotKeyID(ctypes.Structure):
+            _fields_ = [("signature", ctypes.c_uint32), ("id", ctypes.c_uint32)]
+
+        handler_t = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        cb.GetApplicationEventTarget.restype = ctypes.c_void_p
+        cb.InstallEventHandler.argtypes = [ctypes.c_void_p, handler_t, ctypes.c_uint32,
+                                           ctypes.POINTER(EventTypeSpec), ctypes.c_void_p, ctypes.c_void_p]
+        cb.InstallEventHandler.restype = ctypes.c_int32
+        cb.RegisterEventHotKey.argtypes = [ctypes.c_uint32, ctypes.c_uint32, EventHotKeyID, ctypes.c_void_p,
+                                           ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        cb.RegisterEventHotKey.restype = ctypes.c_int32
+        fourcc = lambda t: int.from_bytes(t.encode(), "big")
+
+        def on_hotkey(_call, _event, _data):
+            self.q.put("press")
+            return 0
+        self._mac_cb = handler_t(on_hotkey)      # Referenzen halten, sonst räumt Python sie weg
+        self._mac_spec = EventTypeSpec(fourcc("keyb"), 5)          # kEventHotKeyPressed
+        target = cb.GetApplicationEventTarget()
+        err = cb.InstallEventHandler(target, self._mac_cb, 1, ctypes.byref(self._mac_spec), None, None)
+        if err:
+            raise OSError(f"InstallEventHandler Fehler {err}")
+        flags = 0
+        for m in mods:
+            flags |= self.MAC_MODS[m]
+        self._mac_ref = ctypes.c_void_p()
+        err = cb.RegisterEventHotKey(self.MAC_KEYS[key], flags, EventHotKeyID(fourcc("tbzr"), 1), target, 0,
+                                     ctypes.byref(self._mac_ref))
+        if err:
+            raise OSError("schon von einem anderen Programm belegt" if err == -9878
+                          else f"RegisterEventHotKey Fehler {err}")
+        log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
 
     def parse(self):
         """'ctrl+F10' -> ([Modifikatoren], Taste); Taste klein geschrieben"""
