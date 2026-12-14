@@ -3061,7 +3061,7 @@ class Overview:
                                     b["raw"].get("billable", "ja") != "nein"))
         cfg = self.app.cfg
         target = float(cfg.get("faktura_month_h", 160) if view == "month" else cfg.get("faktura_day_h", 8))
-        fcv = tk.Canvas(left, width=260, height=262, bg=self.BG, highlightthickness=0)
+        fcv = tk.Canvas(left, width=260, height=280, bg=self.BG, highlightthickness=0)
         fcv.pack(pady=(14, 0))
         self.draw_fakt(fcv, billed, target, total - billed, unknown=not idx)
 
@@ -3371,42 +3371,57 @@ class Overview:
 
     @staticmethod
     def draw_fakt(cv, billed, target, other, unknown=False, size=200):
-        """Faktura-Ring: äußerer Ring = fakturierte Stunden bis zum Soll (grün), innerer Ring =
-        Stunden über dem Soll (orange; ein voller Kreis = noch einmal das Soll)."""
-        GREEN, ORANGE, TRACK = "#2e7d32", "#ef8f00", "#e4e8e4"
+        """Faktura-Ringe: Ein Ring fasst das Soll. Zuerst füllen die fakturierbaren Stunden (grün),
+        danach die nicht fakturierbaren (gelb) – erst den äußeren Ring, was darüber hinausgeht
+        (Überstunden) den inneren Ring. Beispiel Soll 8 h, 7,5 h fakt. + 1,5 h nicht fakt.:
+        außen 7,5 h grün + 0,5 h gelb, innen 1 h gelb."""
+        GREEN, YELLOW, ORANGE, TRACK = "#2e7d32", "#f4c430", "#e07b00", "#e4e8e4"
         w = 260
         c, top = w / 2, 26
         cy = top + size / 2
         cv.create_text(c, 10, text="Faktura", font=("Helvetica", 13, "bold"), fill="#1b1b1b")
 
-        def ring(r, width, frac, color):
+        def ring(r, width, segs):
+            """segs = [(Anteil am Ring 0..1, Farbe), ...] im Uhrzeigersinn ab 12 Uhr"""
             box = (c - r, cy - r, c + r, cy + r)
             cv.create_oval(*box, outline=TRACK, width=width)
-            if frac <= 0:
-                return
-            if frac >= 0.999:
-                cv.create_oval(*box, outline=color, width=width)
-            else:
-                cv.create_arc(*box, start=90, extent=-360 * frac, style="arc", outline=color, width=width)
+            start = 90.0
+            for frac, color in segs:
+                if frac <= 0.0005:
+                    continue
+                if frac >= 0.9995:
+                    cv.create_oval(*box, outline=color, width=width)
+                else:
+                    cv.create_arc(*box, start=start, extent=-360 * frac, style="arc",
+                                  outline=color, width=width)
+                start -= 360 * frac
 
+        t = max(target, 0.01)
+        g_out = min(billed, t)                       # grün außen
+        y_out = min(other, t - g_out)                # gelb außen (Rest bis zum Soll)
+        g_in = min(billed - g_out, t)                # grün innen (Überstunden)
+        y_in = min(other - y_out, t - g_in)          # gelb innen
         ro, wo = size / 2 - 11, 22
-        ring(ro, wo, min(billed / target, 1) if target else 0, GREEN)
-        over = billed - target
+        ring(ro, wo, [(g_out / t, GREEN), (y_out / t, YELLOW)])
+        over = billed + other - target
         if over > 0.001:
             ri, wi = ro - wo / 2 - 12, 12
-            ring(ri, wi, min(over / target, 1), ORANGE)
-        pct = billed / target * 100 if target else 0
-        cv.create_text(c, cy - 12, text=fmt_h(billed), font=("Helvetica", 18, "bold"), fill="#1b1b1b")
+            ring(ri, wi, [(g_in / t, GREEN), (y_in / t, YELLOW)])
+        pct = billed / t * 100
+        cv.create_text(c, cy - 14, text=fmt_h(billed), font=("Helvetica", 18, "bold"), fill="#1b1b1b")
+        cv.create_text(c, cy + 9, text=f"von {fmt_h(target)}  ·  {pct:.0f} %", font=("Helvetica", 11),
+                       fill="#5f6b5f")
         if over > 0.001:
-            cv.create_text(c, cy + 13, text=f"+{fmt_h(over)} über Soll", font=("Helvetica", 11, "bold"),
+            cv.create_text(c, cy + 27, text=f"+{fmt_h(over)} Überstunden", font=("Helvetica", 10, "bold"),
                            fill=ORANGE)
-        else:
-            cv.create_text(c, cy + 13, text=f"von {fmt_h(target)}  ·  {pct:.0f} %",
-                           font=("Helvetica", 11), fill="#5f6b5f")
+        # Legende
         y = top + size + 14
+        items = [(GREEN, f"fakturierbar {fmt_h(billed)}")]
         if other > 0.001:
-            cv.create_text(c, y, text=f"nicht fakturierbar: {fmt_h(other)}", font=("Helvetica", 11),
-                           fill="#5f6b5f")
+            items.append((YELLOW, f"nicht fakturierbar {fmt_h(other)}"))
+        for color, text in items:
+            cv.create_rectangle(22, y - 5, 32, y + 5, fill=color, outline="")
+            cv.create_text(40, y, text=text, anchor="w", font=("Helvetica", 11), fill="#3b443b")
             y += 18
         if unknown:
             cv.create_text(c, y, text="⚠ Fakturierbarkeit noch nicht aus ZEP geladen",

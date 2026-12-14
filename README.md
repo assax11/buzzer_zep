@@ -13,9 +13,10 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern. Zeitstrahl: Maus über einem Block zeigt
   von–bis, Dauer und Bemerkung; Klick markiert die zugehörige Zeile in der Tabelle
 - **Faktura (Tag und Monat):** zweiter Ring unter der Kreisgrafik – fakturierbare Stunden gegen das
-  Soll (`faktura_day_h` 8 h, `faktura_month_h` 160 h in `config.json`). Äußerer grüner Ring =
-  Fortschritt bis zum Soll, innerer oranger Ring = Stunden darüber (voller Kreis = noch einmal das
-  Soll), darunter die nicht fakturierbaren Stunden. Ob eine Buchung fakturierbar ist, entscheidet
+  Soll (`faktura_day_h` 8 h, `faktura_month_h` 160 h in `config.json`). Jeder Ring fasst das Soll:
+  zuerst füllen die fakturierbaren Stunden (grün), danach die nicht fakturierbaren (gelb) – erst den
+  äußeren Ring, Überstunden dann den inneren. Beispiel 7,5 h fakturierbar + 1,5 h nicht: außen 7,5 h
+  grün + 0,5 h gelb, innen 1 h gelb. Ob eine Buchung fakturierbar ist, entscheidet
   wie in ZEP der Vorgang mit der Tätigkeit (Voreinstellung aus dem Dialog „Projektzeit erfassen“,
   beim Projektabgleich als `fakt` in `projects.json` gespeichert). Ohne diese Daten zählt die
   Spalte `billable` der CSV.
