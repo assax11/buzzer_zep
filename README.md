@@ -98,6 +98,88 @@ Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
   Alternativ per LaunchAgent: Pfade in `mac/de.buzzer.zep.plist` anpassen, nach
   `~/Library/LaunchAgents/` kopieren, `launchctl load ~/Library/LaunchAgents/de.buzzer.zep.plist`.
 
+## Konfiguration (`config.json`)
+
+`config.json` liegt neben `buzzer_zep.py` (Vorlage: `config.example.json`). Jede Option ist
+optional: Fehlt sie, gilt der Standardwert aus der Tabelle. Nach einer Änderung das Programm neu
+starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach dem letzten Eintrag.
+
+### Knopf und Taste
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `button` | – (per `--learn`) | Welches MIDI-Signal der Druck auf den Knopf ist, z. B. `{"type": "control_change", "number": 82, "press_min": 64}`. Wird mit `python buzzer_zep.py --learn` eingetragen. Ohne `button` startet das Programm nur, wenn `hotkey` gesetzt ist. |
+| `midi_name` | `"timeBuzzer"` | Teil des MIDI-Gerätenamens, nach dem gesucht wird. |
+| `hotkey` | `"F10"` | Globale Taste, die wie ein Knopfdruck wirkt (einmal/doppelt). Auch mit Zusatztasten, z. B. `"ctrl+alt+z"`, `"F9"`; `""` = aus. Erlaubt: `ctrl`/`strg`, `alt`, `shift`, `win`/`cmd` + `F1`–`F24`, Buchstabe, Ziffer, `home`, `end`, `insert`, `pause` (nur Windows). |
+| `bounce_s` | `0.08` | Entprellen: Drücke innerhalb dieser Sekunden zählen nur einmal. |
+| `double_press_s` | `0.4` | Zeitfenster für den Doppeldruck (= Übersicht öffnen). Größer = Doppeldruck leichter, Einzeldruck reagiert aber später. |
+
+### Drehrad
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `wheel_step` | `1` | Rasten pro Listenschritt (2 = langsamer). |
+| `wheel_accel` | `true` | Schnelles Drehen springt 2–3 Einträge pro Raste. |
+| `wheel_invert` | `false` | Drehrichtung umkehren. |
+
+### Popups und Zeitüberschreitungen
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `picker_timeout_s` | `30` | Auswahl-/Beenden-Popup schließt sich nach so vielen Sekunden ohne Bedienung (eine laufende Erfassung läuft weiter, es geht nichts verloren). |
+| `overview_timeout_s` | `60` | Übersicht schließt sich nach so vielen Sekunden ohne Bedienung (nicht während Bearbeiten/ZEP-Abgleich). |
+| `start_popup_s` | `1.5` | Beim Start einer Erfassung kurz die Info (Projekt, Vorgang, Zeit) zeigen; `0` = aus. |
+| `touch_popup` | `true` | Info-Popup bei Berührung des Knopfs (nur bei laufender Erfassung). Funktioniert nicht an jedem Rechner (Windows-PC: `false`). |
+| `touch_active_low` | `true` | Richtung des Berührungssignals (CC 81): `true` = Werte < 64 bedeuten „Hand da“. |
+| `touch_hide_delay_s` | `1.0` | So lange bleibt das Berührungs-Popup nach dem Loslassen stehen. |
+
+### LED-Ring
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `blink_ms` | `400` | Takt des Blinkens (z. B. grün im Beenden-Popup). |
+| `idle_pulse` | `true` | Ring pulsiert, solange keine Erfassung läuft. |
+| `idle_pulse_s` | `2.5` | Dauer eines Puls-Zyklus in Sekunden. |
+| `idle_min` | `0.35` | Dunkelster Punkt des Pulsierens (0 = aus, 1 = volle Helligkeit). |
+| `idle_color` | `[127, 90, 0]` | Farbe des Pulsierens als Rot, Grün, Blau (je 0–127), Standard gelb. |
+
+### Buchungen (`"booking": { … }`)
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `round_minutes` | `15` | Raster für die Rundung: Beginn wird abgerundet, Dauer aufgerundet. |
+| `activity_id` | `"10"` | ZEP-Tätigkeit für neue Buchungen, wenn der Vorgang keine eigene hat (siehe `activities` in `projects.json`). |
+| `work_location` | `"remote"` | Vorbelegung Einsatzort (`"remote"` oder `"D"` = DE – außer Haus). |
+| `default_note` | `""` | Vorbelegung der Bemerkung. |
+| `billable` | `true` | Fakturierbarkeit, solange ZEP für einen Vorgang noch nichts geliefert hat (danach zählt die Einstellung aus ZEP). |
+
+### ZEP-Abgleich
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `zep_url` | `"https://www.zep-online.de/zepnatuvion/view/index.php"` | Adresse der ZEP-Projektzeiten. |
+| `zep_browser` | `"msedge"` (Windows) / `"chrome"` (Mac) | Browser, den Playwright steuert (`"msedge"`, `"chrome"`). |
+| `zep_arrange` | `true` | Vorbelegung des Schalters „Lückenlos anordnen“ im Übertragen-Dialog. |
+
+### Übersicht und Sicherung
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `faktura_day_h` | `8` | Faktura-Soll pro Tag (Ring in der Tagesansicht). |
+| `faktura_month_h` | `160` | Faktura-Soll pro Monat (Ring in der Monatsansicht). |
+| `backup_keep` | `10` | Anzahl der täglichen Sicherungen von `buchungen.csv` in `backup/` (= letzte 10 Tage mit Änderungen); `0` = aus. |
+
+### Beispiel (nur was vom Standard abweicht)
+
+```json
+{
+  "button": {"type": "control_change", "number": 82, "press_min": 64},
+  "touch_popup": false,
+  "hotkey": "ctrl+F10",
+  "booking": {"default_note": "", "work_location": "remote"}
+}
+```
+
 ## Dateien
 
 | Datei | Inhalt | im Repo |
