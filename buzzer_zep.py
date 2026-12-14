@@ -3051,8 +3051,10 @@ class Overview:
         main.pack(fill="both", expand=True, pady=(8, 0))
         left = tk.Frame(main, bg=self.BG)
         left.pack(side="left", anchor="n", padx=(0, 22))
+        tk.Label(left, text="Projekte", font=("Helvetica", 13, "bold"), fg="#1b1b1b",
+                 bg=self.BG).pack()
         canvas = tk.Canvas(left, width=260, height=260, bg=self.BG, highlightthickness=0)
-        canvas.pack()
+        canvas.pack(pady=(4, 0))
         self.draw_pie(canvas, [(e["hours"], self.color_for(pid)) for pid, e in parts], total)
         # Faktura: fakturierbare Stunden gegen das Soll (Tag 8 h, Monat 160 h; config.json)
         idx = fakt_index(self.app.data)
@@ -3061,8 +3063,8 @@ class Overview:
                                     b["raw"].get("billable", "ja") != "nein"))
         cfg = self.app.cfg
         target = float(cfg.get("faktura_month_h", 160) if view == "month" else cfg.get("faktura_day_h", 8))
-        fcv = tk.Canvas(left, width=260, height=320, bg=self.BG, highlightthickness=0)
-        fcv.pack(pady=(14, 0))
+        fcv = tk.Canvas(left, width=260, height=330, bg=self.BG, highlightthickness=0)
+        fcv.pack(pady=(26, 0))
         self.draw_fakt(fcv, billed, target, total - billed, unknown=not idx)
 
         scroll = ScrollFrame(main)
@@ -3416,16 +3418,14 @@ class Overview:
         y = top + size + 14
         cv.create_text(c, y, text=f"Soll {fmt_h(target)}", font=("Helvetica", 11), fill="#5f6b5f")
         y += 18
-        if over > 0.001:
-            cv.create_text(c, y, text=f"+{fmt_h(over)} Überstunden", font=("Helvetica", 11, "bold"),
-                           fill=ORANGE)
-            y += 18
-        # Legende
-        y += 6
-        items = [(GREEN, f"fakturierbar {fmt_h(billed)}")]
-        if other > 0.001:
-            items.append((YELLOW, f"nicht fakturierbar {fmt_h(other)}"))
-        for color, text in items:
+        # Überstunden-Zeile und Legende immer zeigen, damit nichts springt
+        has_over = over > 0.001
+        cv.create_text(c, y, text=f"+{fmt_h(max(over, 0))} Überstunden",
+                       font=("Helvetica", 11, "bold" if has_over else "normal"),
+                       fill=ORANGE if has_over else "#8a948a")
+        y += 24
+        for color, text in ((GREEN, f"fakturierbar {fmt_h(billed)}"),
+                            (YELLOW, f"nicht fakturierbar {fmt_h(max(other, 0))}")):
             cv.create_rectangle(22, y - 5, 32, y + 5, fill=color, outline="")
             cv.create_text(40, y, text=text, anchor="w", font=("Helvetica", 11), fill="#3b443b")
             y += 18
