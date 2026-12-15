@@ -59,7 +59,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   nur fakturierbare Vorgänge zählen (Fakturierbarkeit wie in ZEP).
 - Taste statt Knopf: `hotkey` (Standard F10) global = Knopfdruck; Windows `RegisterHotKey` (ctypes,
   eigener Thread mit GetMessage-Schleife, Queue → `App.poll`), macOS Carbon `RegisterEventHotKey` per ctypes im Haupt-Thread,
-  Linux `pynput`. Das HotKey-Objekt muss in `App.hotkey` gehalten werden (Carbon-Rückruf, sonst
+  Linux `pynput`. Nur ohne angeschlossenen timeBuzzer belegt (`App.update_hotkey()` bei connect/
+  disconnect, `HotKey.set_active()`; Windows per PostThreadMessage 0x8001/0x8002 an den Hotkey-Thread,
+  Mac Register/UnregisterEventHotKey). Das HotKey-Objekt muss in `App.hotkey` gehalten werden (Carbon-Rückruf, sonst
   Absturz beim Tastendruck). **Nicht pynput auf dem Mac**: Absturz (TSMGetInputSourceProperty aus Nebenthread →
   dispatch_assert_queue_fail, SIGTRAP) auf macOS 27.
 - Backup: täglich, vor dem ersten Schreibzugriff des Tages, Ordner `backup/` (wird angelegt),

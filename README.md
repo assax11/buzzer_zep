@@ -18,7 +18,8 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   `"ctrl+alt+z"` oder `"F9"`; `""` schaltet die Taste ab. Windows und macOS brauchen kein
   Zusatzpaket und kein besonderes Recht (am Mac F-Tasten ggf. mit fn drücken; Buchstaben gelten nach
   ihrer Lage auf der US-Tastatur, z. B. ist „z“ dort die Taste mit dem Y). Nur Linux braucht `pynput`. Ohne angelernten Knopf startet
-  das Programm trotzdem, solange eine Taste gesetzt ist.
+  das Programm trotzdem, solange eine Taste gesetzt ist. Ist der timeBuzzer angeschlossen, gibt das
+  Programm die Taste frei (Option `hotkey_with_hardware`).
 - **Faktura (Tag und Monat):** zweiter Ring unter der Kreisgrafik – fakturierbare Stunden gegen das
   Soll (`faktura_day_h` 8 h, `faktura_month_h` 160 h in `config.json`). Jeder Ring fasst das Soll:
   zuerst füllen die fakturierbaren Stunden (grün), danach die nicht fakturierbaren (gelb) – erst den
@@ -111,6 +112,7 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | `button` | – (per `--learn`) | Welches MIDI-Signal der Druck auf den Knopf ist, z. B. `{"type": "control_change", "number": 82, "press_min": 64}`. Wird mit `python buzzer_zep.py --learn` eingetragen. Ohne `button` startet das Programm nur, wenn `hotkey` gesetzt ist. |
 | `midi_name` | `"timeBuzzer"` | Teil des MIDI-Gerätenamens, nach dem gesucht wird. |
 | `hotkey` | `"F10"` | Globale Taste, die wie ein Knopfdruck wirkt (einmal/doppelt). Auch mit Zusatztasten, z. B. `"ctrl+alt+z"`, `"F9"`; `""` = aus. Erlaubt: `ctrl`/`strg`, `alt`, `shift`, `win`/`cmd` + `F1`–`F24`, Buchstabe, Ziffer, `home`, `end`, `insert`, `pause` (nur Windows). |
+| `hotkey_with_hardware` | `false` | `false` = Taste nur belegen, solange kein timeBuzzer angeschlossen ist (sobald er steckt, ist z. B. F10 wieder für andere Programme frei; nach dem Abziehen wieder aktiv). `true` = Taste immer belegen. |
 | `bounce_s` | `0.08` | Entprellen: Drücke innerhalb dieser Sekunden zählen nur einmal. |
 | `double_press_s` | `0.4` | Zeitfenster für den Doppeldruck (= Übersicht öffnen). Größer = Doppeldruck leichter, Einzeldruck reagiert aber später. |
 

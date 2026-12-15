@@ -3588,15 +3588,47 @@ class HotKey(threading.Thread):
     def __init__(self, spec, q):
         super().__init__(daemon=True)
         self.spec, self.q = spec, q
+        self.active = False                      # Taste gerade belegt?
+        self.want = None                         # gewünschter Zustand (None = noch offen)
+        self.tid = None                          # Windows: Thread-ID für PostThreadMessage
+        self.ready = threading.Event()
+        self._mac_ref = None
 
-    def start(self):
-        if sys.platform == "darwin":             # Carbon will den Haupt-Thread, kein eigener Thread
-            try:
-                self.register_mac(*self.parse())
-            except Exception as e:
-                log(f"⚠ Taste „{self.spec}“ nicht aktiv: {e}")
+    def set_active(self, on, reason=""):
+        """Taste belegen/freigeben (z. B. freigeben, solange der timeBuzzer angeschlossen ist –
+        dann ist F10 wieder für andere Programme frei). Aufruf aus dem Tk-Thread."""
+        if on == self.want:
             return
-        super().start()
+        self.want = on
+        try:
+            if sys.platform == "darwin":         # Carbon will den Haupt-Thread, kein eigener Thread
+                self.register_mac(*self.parse()) if on else self.unregister_mac()
+            elif sys.platform == "win32":
+                if not self.is_alive():
+                    if on:
+                        self.start()
+                else:
+                    import ctypes
+                    self.ready.wait(2)
+                    ctypes.windll.user32.PostThreadMessageW(self.tid, 0x8001 if on else 0x8002, 0, 0)
+            elif not self.is_alive() and on:     # Linux/pynput: einmal starten, danach nur Schalter
+                self.start()
+            else:
+                self.active = on
+        except Exception as e:
+            log(f"⚠ Taste „{self.spec}“ nicht aktiv: {e}")
+            return
+        if not on and reason:
+            log(f"⌨ Taste {self.spec} frei ({reason})")
+
+    def unregister_mac(self):
+        if self._mac_ref is not None and self._mac_ref.value:
+            import ctypes
+            cb = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon")
+            cb.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
+            cb.UnregisterEventHotKey(self._mac_ref)
+            self._mac_ref = None
+        self.active = False
 
     def register_mac(self, mods, key):
         import ctypes
@@ -3623,12 +3655,14 @@ class HotKey(threading.Thread):
         def on_hotkey(_call, _event, _data):
             self.q.put("press")
             return 0
-        self._mac_cb = handler_t(on_hotkey)      # Referenzen halten, sonst räumt Python sie weg
-        self._mac_spec = EventTypeSpec(fourcc("keyb"), 5)          # kEventHotKeyPressed
         target = cb.GetApplicationEventTarget()
-        err = cb.InstallEventHandler(target, self._mac_cb, 1, ctypes.byref(self._mac_spec), None, None)
-        if err:
-            raise OSError(f"InstallEventHandler Fehler {err}")
+        if getattr(self, "_mac_cb", None) is None:   # Handler nur einmal installieren
+            self._mac_cb = handler_t(on_hotkey)  # Referenzen halten, sonst räumt Python sie weg
+            self._mac_spec = EventTypeSpec(fourcc("keyb"), 5)      # kEventHotKeyPressed
+            err = cb.InstallEventHandler(target, self._mac_cb, 1, ctypes.byref(self._mac_spec), None, None)
+            if err:
+                self._mac_cb = None
+                raise OSError(f"InstallEventHandler Fehler {err}")
         flags = 0
         for m in mods:
             flags |= self.MAC_MODS[m]
@@ -3638,6 +3672,7 @@ class HotKey(threading.Thread):
         if err:
             raise OSError("schon von einem anderen Programm belegt" if err == -9878
                           else f"RegisterEventHotKey Fehler {err}")
+        self.active = True
         log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
 
     def parse(self):
@@ -3669,13 +3704,27 @@ class HotKey(threading.Thread):
         for m in mods:
             flags |= self.MODS[m][1]
         user32 = ctypes.windll.user32
-        if not user32.RegisterHotKey(None, 1, flags, vk):
-            raise OSError("schon von einem anderen Programm belegt")
-        log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
         msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)    # Nachrichtenschlange anlegen
+        self.tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        self.ready.set()
+
+        def register(on):
+            if on and not self.active:
+                if not user32.RegisterHotKey(None, 1, flags, vk):
+                    log(f"⚠ Taste „{self.spec}“ nicht aktiv: schon von einem anderen Programm belegt")
+                    return
+                self.active = True
+                log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
+            elif not on and self.active:
+                user32.UnregisterHotKey(None, 1)
+                self.active = False
+        register(self.want)
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312:            # WM_HOTKEY
+            if msg.message == 0x0312 and self.active:          # WM_HOTKEY
                 self.q.put("press")
+            elif msg.message in (0x8001, 0x8002):              # an/aus aus dem Tk-Thread
+                register(msg.message == 0x8001)
 
     def run_pynput(self, mods, key):
         try:
@@ -3684,8 +3733,9 @@ class HotKey(threading.Thread):
             raise OSError("Paket pynput fehlt (pip install pynput)")
         k = f"<{key}>" if len(key) > 1 else key
         combo = "+".join([self.MODS[m][0] for m in mods] + [k])
+        self.active = True
         log(f"⌨ Taste {self.spec} aktiv (wirkt wie Knopfdruck)")
-        with keyboard.GlobalHotKeys({combo: lambda: self.q.put("press")}) as h:
+        with keyboard.GlobalHotKeys({combo: lambda: self.active and self.q.put("press")}) as h:
             h.join()
 
 
@@ -3718,8 +3768,7 @@ class App:
         self.key_q = queue.Queue()
         self.hotkey = None
         if hotkey:      # Objekt behalten: am Mac hängt der Carbon-Rückruf daran (sonst Absturz)
-            self.hotkey = HotKey(hotkey, self.key_q)
-            self.hotkey.start()
+            self.hotkey = HotKey(hotkey, self.key_q)   # belegt wird sie in update_hotkey()
         self.waiting_logged = False
         self.data = load_json(PROJECTS_FILE, {"projects": []})
         self.projects = self.data.setdefault("projects", [])
@@ -3748,9 +3797,11 @@ class App:
             if not self.waiting_logged:          # nur einmal – ohne Hardware läuft es per Taste
                 self.waiting_logged = True
                 log("Warte auf timeBuzzer … (Bedienung per Taste möglich)")
+            self.update_hotkey()
             return
         self.waiting_logged = False
         self.pin = mido.open_input(name)
+        self.update_hotkey()
         out = find_port(mido.get_output_names(), needle)
         self.pout = mido.open_output(out) if out else None
         self.port_name, self.led = name, Led(self.pout)
@@ -3761,6 +3812,16 @@ class App:
             log(f"Laufende Erfassung seit {st['start']} wird fortgesetzt: {sel.get('task', '')}")
         self.led.set(*(GREEN if st.get("start") else OFF))
 
+    def update_hotkey(self):
+        """Taste nur ohne angeschlossenen timeBuzzer belegen (config "hotkey_with_hardware": true =
+        immer). So ist z. B. F10 wieder frei, sobald der Knopf steckt."""
+        if not self.hotkey:
+            return
+        if self.pin and not self.cfg.get("hotkey_with_hardware", False):
+            self.hotkey.set_active(False, "timeBuzzer angeschlossen")
+        else:
+            self.hotkey.set_active(True)
+
     def disconnect(self):
         for p in (self.pin, self.pout):
             try:
@@ -3769,10 +3830,13 @@ class App:
                 pass
         self.pin = self.pout = None
         self.led = Led()
+        self.update_hotkey()
 
     def poll(self):
         while not self.key_q.empty():            # globale Taste = Knopfdruck
             self.key_q.get_nowait()
+            if not (self.hotkey and self.hotkey.active):
+                continue
             now = time.monotonic()
             if now - self.last_press >= self.cfg.get("bounce_s", 0.08):
                 self.last_press = now

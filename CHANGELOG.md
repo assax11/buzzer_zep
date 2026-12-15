@@ -7,6 +7,8 @@
   wie der Druck auf den Drehknopf (einfach/doppelt). Windows über RegisterHotKey, macOS über Carbon
   RegisterEventHotKey (beides ohne Zusatzpaket), Linux über das optionale Paket `pynput`. pynput wird
   auf dem Mac bewusst nicht genutzt: es stürzt auf aktuellem macOS ab (Layoutabfrage im Nebenthread). Danach bekommt das Popup den Fokus (Pfeile/Enter/Esc).
+- Ist der timeBuzzer angeschlossen, wird die Taste freigegeben (wieder nutzbar für andere Programme),
+  nach dem Abziehen wieder belegt. `"hotkey_with_hardware": true` = Taste immer belegen.
 - Start auch ohne angelernten Knopf möglich; „Warte auf timeBuzzer“ steht nur noch einmal im Log.
 
 ### Neu: Faktura-Anzeige in der Übersicht
