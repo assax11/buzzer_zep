@@ -305,6 +305,7 @@ class Picker:
         self.items, self.callback, self.last_activity = [], None, 0.0
         self.entry_text = ""
         self.badge, self.row_level = None, {}
+        self.bubble, self.cols = None, ()
         st = ttk.Style(root)
         st.theme_use("clam")
         st.configure("Picker.Treeview", font=self.FONT, rowheight=44, borderwidth=0,
@@ -318,7 +319,7 @@ class Picker:
 
     def open(self, title, items, preselect, callback, info=None, entry=None, subtitle=None,
              on_toggle=None, fields=None, validate=None, on_fields=None, error_items=None, note_warn=None,
-             geo_key=None, visual=None, badge=None, warn=None):
+             geo_key=None, visual=None, badge=None, warn=None, bubble=None):
         """items: Liste (Spalten, Wert); Spalten = str oder (links, rechts).
         info: Liste (Bezeichnung, Text) für den Übersichtsblock.
         entry: Vorbelegung für ein Textfeld (None = kein Textfeld).
@@ -331,10 +332,12 @@ class Picker:
         (ihre Werte werden ohne Prüfung bestätigt).
         geo_key: unter diesem Namen Größe/Position merken (None = immer zentriert, Standardgröße).
         badge(wert) -> (text, stufe) oder None: rechte Spalte, z. B. Restbudget; stufe 'over' = rot,
-        'low' = gelb (nicht in der markierten Zeile, damit sie lesbar bleibt)."""
+        'low' = gelb (nicht in der markierten Zeile, damit sie lesbar bleibt).
+        bubble(wert) -> True/False/None: Faktura-Bubble (grünes „€“ / graues „kein €“)."""
         tk = self.tk
         self.close()
         self.badge = badge
+        self.bubble = bubble
         w = tk.Toplevel(self.root, bg="#f6f7f6")
         w.title("timeBuzzer")
         w.attributes("-topmost", True)
@@ -467,7 +470,9 @@ class Picker:
         hidden = [i for i, it in enumerate(self.items) if it[2] is False]
         order = active + ([None] + hidden if hidden else [])
 
-        cols = (("a", "b") if two_cols else ("b",)) + (("c",) if self.badge else ())
+        cols = (("a", "b") if two_cols else ("b",)) + (("f",) if self.bubble else ()) + \
+            (("c",) if self.badge else ())
+        self.cols = cols
         rows = min(10, max(2, len(order)))
         # Mit Augen-Symbol: Baumspalte #0 trägt das Bild (Datenspalten können keine Bilder)
         tree = ttk.Treeview(self.frame, columns=cols, show="tree" if self.has_chk else "",
@@ -478,6 +483,8 @@ class Picker:
         if two_cols:
             tree.column("a", width=185, minwidth=120, stretch=False, anchor="w")
         tree.column("b", width=720, minwidth=200 if self.badge else 300, stretch=True, anchor="w")
+        if self.bubble:                          # schmale Spalte für die Faktura-Bubble
+            tree.column("f", width=72, minwidth=72, stretch=False, anchor="center")
         if self.badge:                           # Spalte für die Budget-Kästchen (Breite nach Text)
             import tkinter.font as tkfont
             fnt = tkfont.Font(root=self.root, font=self.FONT_PILL)
@@ -489,12 +496,12 @@ class Picker:
         tree.tag_configure("off", foreground="#b3bab3")
         tree.tag_configure("sep", foreground="#9aa39a", background="#ffffff")
 
-        self.order, self.row_item, self.row_level = [], {}, {}
+        self.order, self.row_item, self.row_level, self.row_fakt = [], {}, {}, {}
         for n, i in enumerate(order):
             iid = f"r{n}"
             if i is None:
                 vals = (("",) if two_cols else ()) + ("──────────  ausgeblendet  ──────────",) + \
-                       (("",) if self.badge else ())
+                       (("",) if self.bubble else ()) + (("",) if self.badge else ())
                 tree.insert("", "end", iid=iid, values=vals, tags=["sep"])
                 self.order.append(iid)
                 continue
@@ -504,6 +511,11 @@ class Picker:
             else:
                 main = ("  " + c,)
             bdg = self.badge(v) if self.badge and isinstance(v, dict) else None
+            if self.bubble:
+                main += ("",)                    # Inhalt = Bubble darüber (siehe place_pills)
+                fb = self.bubble(v) if isinstance(v, dict) else None
+                if fb is not None:
+                    self.row_fakt[iid] = fb
             if self.badge:
                 main += ("",)                    # Inhalt = farbiges Kästchen darüber (siehe place_pills)
             icon = {True: self.eye_on, False: self.eye_off}.get(chk) if self.has_chk else None
@@ -531,6 +543,12 @@ class Picker:
             lab.bind("<Button-1>", lambda ev, iid=iid: self._pill_click(iid, False))
             lab.bind("<Double-1>", lambda ev, iid=iid: self._pill_click(iid, True))
             self.pills[iid] = lab
+        self.fakt_pills = {}
+        for iid, fb in self.row_fakt.items():
+            lab = fakt_pill(tree, fb)
+            lab.bind("<Button-1>", lambda ev, iid=iid: self._pill_click(iid, False))
+            lab.bind("<Double-1>", lambda ev, iid=iid: self._pill_click(iid, True))
+            self.fakt_pills[iid] = lab
 
         def ysc(*a):
             vsb.set(*a)
@@ -549,7 +567,7 @@ class Picker:
         self.frame.rowconfigure(0, weight=1)
         self.frame.columnconfigure(0, weight=1)
 
-        if self.badge:                           # Textspalte = Restbreite, Budget-Spalte bleibt sichtbar
+        if self.badge or self.bubble:            # Textspalte = Restbreite, rechte Spalten bleiben sichtbar
             def fit(ev=None, tree=tree):
                 w = tree.winfo_width()
                 if w > 1:
@@ -579,9 +597,16 @@ class Picker:
     def place_pills(self):
         """Budget-Kästchen an die sichtbaren Zeilen der Spalte c setzen (nach Scrollen/Größe)."""
         tree = self.tree
-        if not getattr(self, "pills", None) or tree is None or not tree.winfo_exists():
+        if tree is None or not tree.winfo_exists():
             return
-        for iid, lab in self.pills.items():
+        for iid, lab in getattr(self, "fakt_pills", {}).items():     # Faktura-Bubble mittig in Spalte f
+            bb = tree.bbox(iid, "f")
+            if not bb:
+                lab.place_forget()
+                continue
+            x, y, w, h = bb
+            lab.place(x=x + (w - lab.winfo_reqwidth()) // 2, y=y + (h - lab.winfo_reqheight()) // 2)
+        for iid, lab in getattr(self, "pills", {}).items():
             bb = tree.bbox(iid, "c")
             if not bb:
                 lab.place_forget()
@@ -769,7 +794,7 @@ class Picker:
         self.items[idx] = (text, v, chk)
         iid = next(k for k, i in self.row_item.items() if i == idx)
         vals = list(self.tree.item(iid, "values"))
-        vals[-2 if self.badge else -1] = "  " + text
+        vals[self.cols.index("b")] = "  " + text
         self.tree.item(iid, values=vals)
 
     def _finish(self, value):
@@ -813,15 +838,70 @@ class Picker:
         return time.monotonic() - self.last_activity
 
 
+FAKT_COLORS = {True: ("#e8f5e9", "#2e7d32"), False: ("#eceeec", "#8a948a")}
+
+
+def fakt_pill(parent, billable, long=False, size=11):
+    """Bubble für die Fakturierbarkeit: grünes „€“ = fakturierbar, graues „kein €“ = nicht
+    fakturierbar (long: ausgeschrieben). billable None (unbekannt) -> None."""
+    if billable is None:
+        return None
+    import tkinter as tk
+    bg, fg = FAKT_COLORS[billable]
+    if long:
+        text, font = ("€  fakturierbar", ("Helvetica", size, "bold")) if billable else \
+            ("nicht fakturierbar", ("Helvetica", size, "bold"))
+    else:
+        text, font = ("€" if billable else "kein €"), ("Helvetica", size, "bold")
+    return tk.Label(parent, text=text, font=font, bg=bg, fg=fg, padx=7, pady=0)
+
+
+def _sync_label_class():
+    import tkinter as tk
+
+    class SyncLabel(tk.Label):
+        """Label, das seinen Hintergrund an den umgebenden Rahmen weitergibt (Tabellenzelle mit
+        Bubble: Hover/Markierung färben so die ganze Zelle)."""
+        def configure(self, cnf=None, **kw):
+            if "bg" in kw:
+                self.master.configure(bg=kw["bg"])
+            return super().configure(cnf, **kw)
+        config = configure
+    return SyncLabel
+
+
+def set_fakt_pill(lab, billable, long=False, size=11):
+    """Vorhandene Bubble umstellen (None = ausblenden)."""
+    if billable is None:
+        lab.configure(text="", bg=lab.master.cget("bg"))
+        return
+    bg, fg = FAKT_COLORS[billable]
+    if long:
+        text = "€  fakturierbar" if billable else "nicht fakturierbar"
+        font = ("Helvetica", size, "bold")
+    else:
+        text, font = ("€" if billable else "kein €"), ("Helvetica", size, "bold")
+    lab.configure(text=text, font=font, bg=bg, fg=fg)
+
+
 def info_box(parent, info):
-    """Weißer Kasten mit Zeilen (Bezeichnung, Text) – gleicher Stil in allen Popups."""
+    """Weißer Kasten mit Zeilen (Bezeichnung, Text) – gleicher Stil in allen Popups.
+    Text darf ein Tupel (Text, fakturierbar) sein: dann mit Faktura-Bubble dahinter."""
     import tkinter as tk
     box = tk.Frame(parent, bg="#ffffff", highlightthickness=1, highlightbackground="#dfe3df")
     for r, (k, v) in enumerate(info):
         tk.Label(box, text=k, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff",
                  anchor="nw").grid(row=r, column=0, sticky="nw", padx=(14, 18), pady=6)
-        tk.Label(box, text=v, font=Picker.FONT, bg="#ffffff", anchor="w", justify="left",
-                 wraplength=640).grid(row=r, column=1, sticky="w", padx=(0, 14), pady=4)
+        billable = None
+        if isinstance(v, tuple):
+            v, billable = v
+        cell = tk.Frame(box, bg="#ffffff")
+        cell.grid(row=r, column=1, sticky="w", padx=(0, 14), pady=4)
+        tk.Label(cell, text=v, font=Picker.FONT, bg="#ffffff", anchor="w", justify="left",
+                 wraplength=640).pack(side="left")
+        pill = fakt_pill(cell, billable, long=True)
+        if pill:
+            pill.pack(side="left", padx=(10, 0))
     return box
 
 
@@ -2566,14 +2646,18 @@ class BookingEditor:
                                     values=[t for t, _ in self.projects])
         self.cb_proj.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=(12, 6))
         lab(1, "Vorgang")
-        self.cb_task = ttk.Combobox(box, state="readonly", font=Picker.FONT, width=62, style="Edit.TCombobox")
-        self.cb_task.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=6)
+        trow = tk.Frame(box, bg="#ffffff")
+        trow.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=6)
+        self.cb_task = ttk.Combobox(trow, state="readonly", font=Picker.FONT, width=62, style="Edit.TCombobox")
+        self.cb_task.pack(side="left", fill="x", expand=True)
+        self.fakt_lab = tk.Label(trow, bg="#ffffff", padx=7)   # Faktura-Bubble des gewählten Vorgangs
+        self.fakt_lab.pack(side="left", padx=(10, 0))
         pid = str(self.raw.get("project_id") or last.get("project_id") or "")
         pi = next((i for i, (_, p) in enumerate(self.projects) if str(p["id"]) == pid), 0)
         self.cb_proj.current(pi)
         self._fill_tasks(str(self.raw.get("project_task_id") or last.get("task_id") or ""))
         self.cb_proj.bind("<<ComboboxSelected>>", lambda ev: (self._fill_tasks(None), self.validate()))
-        self.cb_task.bind("<<ComboboxSelected>>", lambda ev: self.validate())
+        self.cb_task.bind("<<ComboboxSelected>>", lambda ev: (self._upd_fakt(), self.validate()))
 
         # --- Datum / Von / Bis / Dauer
         lab(2, "Zeit")
@@ -2697,6 +2781,14 @@ class BookingEditor:
         i = next((n for n, t in enumerate(self.tasks) if str(t["id"]) == str(prefer_id)), 0)
         if self.tasks:
             self.cb_task.current(i)
+        self._upd_fakt()
+
+    def _upd_fakt(self):
+        t = self.task()
+        if not hasattr(self, "fakt_lab") or t is None:
+            return
+        act = self.raw.get("activity_id") if str(t["id"]) == str(self.raw.get("project_task_id")) else None
+        set_fakt_pill(self.fakt_lab, self.app.billable_of(t["id"], act), long=True)
 
     def task(self):
         i = self.cb_task.current()
@@ -3216,6 +3308,7 @@ class Overview:
         """Tagesansicht rechts: Projekt als Überschrift (mit Zwischensumme und Restbudget der
         Vorgänge des Tages), darunter die Buchungen."""
         import tkinter as tk
+        SyncLabel = _sync_label_class()
         budgets, fetched = budget_info
         any_budget = False
         white, stripe, grey = "#ffffff", "#f4f7f4", "#5f6b5f"
@@ -3269,8 +3362,22 @@ class Overview:
                     continue
                 mark = {None: "✓ ", "update": "✎ "}.get(bk["op"], "")
                 vals = ("", f"{mark}{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
-                cells = []
+                cells, extra = [], []
                 for c, val in enumerate(vals):
+                    if c == 2:      # Vorgang + Faktura-Bubble in einem Rahmen, der die Farbe mitnimmt
+                        cell = tk.Frame(parent, bg=bg, cursor="hand2")
+                        cell.grid(row=r, column=c, sticky="nsew")
+                        lab = SyncLabel(cell, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b", anchor="w",
+                                        justify="left", cursor="hand2")
+                        lab.pack(side="left", fill="y", ipadx=8, ipady=5)
+                        pill = fakt_pill(cell, self.app.billable_of(bk["raw"].get("project_task_id"),
+                                                                    bk["raw"].get("activity_id")), size=10)
+                        if pill:
+                            pill.pack(side="left", padx=(0, 8))
+                            extra.append(pill)
+                        extra.append(cell)
+                        cells.append(lab)
+                        continue
                     lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b",
                                    anchor="e" if c == 4 else "w", justify="left",   # vertikal mittig
                                    cursor="hand2")
@@ -3302,7 +3409,7 @@ class Overview:
                     for c in row["cells"][:-1]:
                         bg0 = row["orig"][c][0]
                         c.configure(bg="#e3efe3" if on and bg0 in (stripe, white) else bg0)
-                for c in cells:
+                for c in cells + extra:
                     c.bind("<Enter>", lambda ev, h=hover: h(True))
                     c.bind("<Leave>", lambda ev, h=hover: h(False))
                     c.bind("<Button-1>", lambda ev, bk=bk: self.edit(bk))
@@ -4023,9 +4130,13 @@ class App:
             if lvl == "ok" and b.get("warn"):
                 lvl = "low"                      # ein einzelner Vorgang ist schon aufgebraucht
             return fmt_short(b), lvl
+        def bubble(p):                           # Faktura: nur wenn alle Vorgänge gleich sind
+            vals = {self.billable_of(t["id"]) for t in p.get("tasks", []) if not t.get("hidden")}
+            return vals.pop() if len(vals) == 1 else None
         self.picker.open("Projekt wählen", items, pre, self.chose_project, geo_key="picker_project",
                          on_toggle=self.toggle_project,
-                         badge=badge if any(badge(p) for p in self.projects) else None)
+                         badge=badge if any(badge(p) for p in self.projects) else None,
+                         bubble=bubble if fakt_index(self.data) else None)
 
     def chose_project(self, p):
         if not isinstance(p, dict):
@@ -4051,6 +4162,7 @@ class App:
                          subtitle=f"{code}  ·  {desc}" if code else desc,
                          on_toggle=lambda t, on: self.toggle_task(p, t, on),
                          badge=badge if any(str(t["id"]) in budgets for t in tasks) else None,
+                         bubble=(lambda t: self.billable_of(t["id"])) if fakt_index(self.data) else None,
                          warn=self.budget_warning([t for t in tasks if not t.get("hidden")], budgets))
 
     def budget_warning(self, tasks, budgets):
@@ -4220,15 +4332,22 @@ class App:
                          entry=note0 or self.cfg["booking"].get("default_note", ""),
                          note_warn="Noch keine Bemerkung erfasst")
 
-    @staticmethod
-    def running_info(sel, start, note="", location=None):
+    def billable_of(self, tid, act=None):
+        """Fakturierbarkeit eines Vorgangs laut ZEP (True/False, None = noch unbekannt)."""
+        if not act:
+            t = next((t for p in self.data.get("projects", []) for t in p.get("tasks", [])
+                      if str(t["id"]) == str(tid)), {})
+            act = t.get("default_activity") or self.cfg["booking"].get("activity_id", "10")
+        return is_billable(fakt_index(self.data), tid, act, None)
+
+    def running_info(self, sel, start, note="", location=None):
         """Übersichtsblock: worauf gerade erfasst wird."""
         code, desc = split_name(sel.get("project", ""))
         task = sel.get("task", "–")
         if sel.get("task_path"):
             task += f"   [{sel['task_path']}]"
         rows = [("Projekt", f"{code}  ·  {desc}" if code else desc or "–"),
-                ("Vorgang", task),
+                ("Vorgang", (task, self.billable_of(sel.get("task_id"), sel.get("activity_id")))),
                 ("Erfasst seit", f"{start:%H:%M:%S} Uhr")]
         if location:
             rows.append(("Einsatzort", LOCATION_NAMES.get(location, location)))

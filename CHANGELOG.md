@@ -2,6 +2,11 @@
 
 ## Noch nicht veröffentlicht
 
+### Neu: Faktura-Bubble
+- Grünes „€“ bzw. graues „kein €“ neben dem Vorgang: Vorgangsauswahl, Projektauswahl (wenn alle
+  Vorgänge gleich), Beenden-/Info-Popup („€ fakturierbar“ / „nicht fakturierbar“), Tagesübersicht
+  und Bearbeiten-Dialog (aktualisiert sich bei Vorgangswechsel). Grundlage wie beim Faktura-Ring.
+
 ### Neu: Bedienung per Taste (ohne Hardware)
 - `"hotkey": "F10"` in `config.json` (Standard F10, auch z. B. `"ctrl+alt+z"`, `""` = aus) wirkt global
   wie der Druck auf den Drehknopf (einfach/doppelt). Windows über RegisterHotKey, macOS über Carbon

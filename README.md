@@ -20,6 +20,11 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   ihrer Lage auf der US-Tastatur, z. B. ist „z“ dort die Taste mit dem Y). Nur Linux braucht `pynput`. Ohne angelernten Knopf startet
   das Programm trotzdem, solange eine Taste gesetzt ist. Ist der timeBuzzer angeschlossen, gibt das
   Programm die Taste frei (Option `hotkey_with_hardware`).
+- **Faktura-Bubble:** Überall, wo ein Vorgang steht, zeigt eine kleine Marke, ob er laut ZEP
+  fakturierbar ist – grünes **€** = fakturierbar, graues **kein €** = nicht fakturierbar: in der
+  Vorgangsauswahl (und in der Projektauswahl, wenn alle Vorgänge des Projekts gleich sind), im
+  Beenden-/Info-Popup, in der Tagesübersicht und im Bearbeiten-Dialog. Erscheint erst nach dem
+  ersten Projektabgleich mit ZEP.
 - **Faktura (Tag und Monat):** zweiter Ring unter der Kreisgrafik – fakturierbare Stunden gegen das
   Soll (`faktura_day_h` 8 h, `faktura_month_h` 160 h in `config.json`). Jeder Ring fasst das Soll:
   zuerst füllen die fakturierbaren Stunden (grün), danach die nicht fakturierbaren (gelb) – erst den
