@@ -2,6 +2,17 @@
 
 ## Noch nicht veröffentlicht
 
+### Neu: Fakturierbarkeit wählen und Stunden aufteilen
+- Beenden-Popup und Bearbeiten-Dialog: Auswahl „Fakturierbarkeit“ (fakturierbar / nicht fakturierbar)
+  rechts neben dem Einsatzort, gleiche Darstellung. Vorbelegung aus ZEP; fest vorgegebene Werte
+  (gesperrte Checkbox in ZEP) zeigen nur den einen Wert mit „fest in ZEP“.
+- Die Wahl landet in der CSV-Spalte `billable`, zählt für Ring, Tabellen und Bubbles und wird beim
+  ZEP-Abgleich als Checkbox „fakturierbar“ gesetzt (nur wenn ZEP sie nicht sperrt). Eine Änderung
+  markiert die Buchung zum Abgleich.
+- Regel: fest in ZEP → ZEP-Wert, sonst die gewählte Einstellung, ohne Eintrag die ZEP-Voreinstellung.
+- Tages- und Monatsübersicht: Spalten „Fakt.“, „Nicht fakt.“, „Gesamt“ statt „Stunden“
+  (Buchungen, Projekt-Zwischensummen, Summe).
+
 ### Neu: Faktura-Bubble
 - Grünes „€“ bzw. graues „kein €“ neben dem Vorgang: Vorgangsauswahl, Projektauswahl (wenn alle
   Vorgänge gleich), Beenden-/Info-Popup („€ fakturierbar“ / „nicht fakturierbar“), Tagesübersicht

@@ -20,6 +20,12 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   ihrer Lage auf der US-Tastatur, z. B. ist „z“ dort die Taste mit dem Y). Nur Linux braucht `pynput`. Ohne angelernten Knopf startet
   das Programm trotzdem, solange eine Taste gesetzt ist. Ist der timeBuzzer angeschlossen, gibt das
   Programm die Taste frei (Option `hotkey_with_hardware`).
+- **Fakturierbarkeit wählen:** Im Beenden-Popup und im Bearbeiten-Dialog steht rechts neben dem
+  Einsatzort die Auswahl „fakturierbar / nicht fakturierbar“, vorbelegt wie in ZEP. Gibt ZEP sie
+  für den Vorgang fest vor, ist nur dieser Wert zu sehen („fest in ZEP“). Die Wahl wird in der
+  Spalte `billable` gespeichert und beim Übertragen in ZEP gesetzt.
+- **Stunden aufgeteilt:** Tages- und Monatsübersicht zeigen je Buchung, Projekt und in der Summe
+  die Spalten „Fakt.“, „Nicht fakt.“ und „Gesamt“.
 - **Faktura-Bubble:** Überall, wo ein Vorgang steht, zeigt eine kleine Marke, ob er laut ZEP
   fakturierbar ist – grünes **€** = fakturierbar, graues **kein €** = nicht fakturierbar: in der
   Vorgangsauswahl (und in der Projektauswahl, wenn alle Vorgänge des Projekts gleich sind), im

@@ -67,10 +67,12 @@ CSV_FIELDS = ["date", "from", "to", "duration_h", "project", "task", "note",
 #   zep_del = "1": lokal gelöscht, in ZEP noch zu löschen (in den Ansichten ausgeblendet)
 # Daraus ergibt sich je Zeile: neu (kein zep_ref) · geändert (zep_ref, kein zep) ·
 # löschen (zep_del) · erledigt (zep)
-ZEP_FIELDS = ("date", "from", "to", "project_id", "project_task_id", "activity_id",
+ZEP_FIELDS = ("date", "from", "to", "project_id", "project_task_id", "activity_id", "billable",
               "work_location", "note")
 # Einsatzort = ZEP-Feld "Arbeitsort" (Kürzel wie in ZEP)
 LOCATIONS = [("remote", "Remote"), ("D", "DE – außer Haus")]
+FAKT_OPTIONS = [(True, "fakturierbar"), (False, "nicht fakturierbar")]
+FAKT_NAMES = dict(FAKT_OPTIONS)
 LOCATION_NAMES = {"remote": "remote (erste Tätigkeitsstätte/remote)", "D": "D (Inland außer Haus)"}
 
 MIDI_CHANNEL = 11                      # MIDI-Kanal 12 (mido zählt ab 0)
@@ -231,10 +233,38 @@ def is_billable(idx, tid, act, fallback=True):
     return True if code is None else bool(int(code) % 2)
 
 
+def fakt_code(idx, tid, act):
+    """ZEP-Code der Fakturierbarkeit (0–3) oder None, wenn unbekannt. Code >= 2 = fest vorgegeben."""
+    m = idx.get(str(tid))
+    if not m:
+        return None
+    code = m.get(str(act))
+    return 1 if code is None else int(code)
+
+
+def fakt_choice(idx, tid, act, fallback=True):
+    """Für die Auswahl „Fakturierbarkeit“: (Vorbelegung, fest in ZEP?)."""
+    code = fakt_code(idx, tid, act)
+    if code is None:
+        return fallback, False
+    return bool(code % 2), code >= 2
+
+
+def row_billable(idx, raw):
+    """Fakturierbarkeit einer CSV-Zeile: fest in ZEP -> ZEP-Wert, sonst die für die Buchung gewählte
+    Einstellung (Spalte billable), ohne Eintrag die ZEP-Voreinstellung."""
+    csv_val = (raw.get("billable") or "").strip().lower()
+    code = fakt_code(idx, raw.get("project_task_id"), raw.get("activity_id"))
+    if code is not None and (code >= 2 or not csv_val):
+        return bool(code % 2)
+    return csv_val not in ("nein", "0", "false", "no")
+
+
 def build_entries(start, end, cfg, note, sel, location=None, data=None):
     b = cfg["booking"]
     act = sel.get("activity_id") or b.get("activity_id") or ""
-    billable = is_billable(fakt_index(data), sel.get("task_id", ""), act, b.get("billable", True))
+    default, fixed = fakt_choice(fakt_index(data), sel.get("task_id", ""), act, b.get("billable", True))
+    billable = default if fixed or sel.get("billable") is None else bool(sel["billable"])
     entries, cur = [], start
     while cur < end:
         nxt = (cur + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -370,14 +400,28 @@ class Picker:
             box.pack(fill="x", pady=(2, 6), **pad)
             self.choices, self.choice_btns = {}, {}
             text_fields = [f for f in fields if len(f) < 5]
+            crow = None
             for f in fields:
                 if len(f) < 5:
                     continue
-                key, label, default, _, options = f      # Auswahl als Schaltflächen, eigene Zeile
-                tk.Label(box, text=label, font=self.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").grid(
-                    row=1, column=0, sticky="w", padx=(14, 8), pady=(0, 10))
-                bar = tk.Frame(box, bg="#ffffff")
-                bar.grid(row=1, column=1, columnspan=2 * len(text_fields), sticky="w", pady=(0, 10))
+                # Auswahl als Schaltflächen; mehrere Auswahlen nebeneinander in der zweiten Zeile
+                key, label, default, _, options = f[:5]
+                hint = f[5] if len(f) > 5 else ""
+                if crow is None:
+                    tk.Label(box, text=label, font=self.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").grid(
+                        row=1, column=0, sticky="w", padx=(14, 8), pady=(0, 10))
+                    crow = tk.Frame(box, bg="#ffffff")
+                    # eine leere Spalte rechts nimmt die Überbreite auf -> Von/Bis bleiben dicht beieinander
+                    crow.grid(row=1, column=1, columnspan=2 * len(text_fields) + 1, sticky="w", pady=(0, 10))
+                    box.columnconfigure(2 * len(text_fields), weight=1)
+                else:
+                    tk.Label(crow, text=label, font=self.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").pack(
+                        side="left", padx=(22, 8))
+                bar = tk.Frame(crow, bg="#ffffff")
+                bar.pack(side="left")
+                if hint:
+                    tk.Label(crow, text=hint, font=self.FONT_SMALL, fg="#8a948a", bg="#ffffff").pack(
+                        side="left", padx=(2, 0))
                 self.choices[key], self.choice_btns[key] = default, {}
                 for val, text in options:
                     btn = tk.Label(bar, text=f"  {text}  ", font=self.FONT_SMALL, padx=10, pady=5,
@@ -903,6 +947,11 @@ def info_box(parent, info):
         if pill:
             pill.pack(side="left", padx=(10, 0))
     return box
+
+
+def fmt_h0(h):
+    """Stunden für die Faktura-Spalten: 0 bleibt leer, damit die Tabelle ruhig wirkt."""
+    return fmt_h(h) if abs(h) > 0.004 else "–"
 
 
 def fmt_duration(td):
@@ -1557,7 +1606,8 @@ def zep_entry(item, cfg):
          "von": min_to_hm(item["from"]), "bis": min_to_hm(item["to"]),
          "pid": str(raw.get("project_id")), "tid": str(raw.get("project_task_id")),
          "act": str(raw.get("activity_id") or cfg["booking"].get("activity_id", "10")),
-         "loc": raw.get("work_location") or "remote", "note": (raw.get("note") or "").strip()}
+         "loc": raw.get("work_location") or "remote", "note": (raw.get("note") or "").strip(),
+         "fakt": (raw.get("billable") or "ja").strip().lower() not in ("nein", "0", "false", "no")}
     if item["ref"]:
         rd, rv, rb = parse_ref(item["ref"])
         e["ref"] = {"date": rd.isoformat(), "von": rv, "bis": rb}
@@ -1594,6 +1644,11 @@ ZEP_FILL_JS = """async (e) => {
   }
   if ([...el('taetigkeit').options].some(o => o.value === e.act)) set(el('taetigkeit'), e.act);
   if ([...el('ort').options].some(o => o.value === e.loc)) set(el('ort'), e.loc);
+  // Fakturierbarkeit: nur setzen, wenn ZEP sie nicht fest vorgibt (Checkbox gesperrt)
+  const fk = el('fakturierbar') || F().querySelector('input[type=checkbox][name*="fakturierbar"]');
+  if (fk && !fk.disabled && typeof e.fakt === 'boolean' && fk.checked !== e.fakt) {
+    fk.checked = e.fakt; fk.dispatchEvent(new Event('change', {bubbles: true}));
+  }
   // Zeiten: ZEP rechnet von/bis/Dauer gegenseitig nach (z. B. bei bis 24:00). Darum mit Pausen
   // setzen, Dauer passend mitgeben und bei Abweichung in anderer Reihenfolge erneut versuchen.
   const mins = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
@@ -2650,14 +2705,13 @@ class BookingEditor:
         trow.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=6)
         self.cb_task = ttk.Combobox(trow, state="readonly", font=Picker.FONT, width=62, style="Edit.TCombobox")
         self.cb_task.pack(side="left", fill="x", expand=True)
-        self.fakt_lab = tk.Label(trow, bg="#ffffff", padx=7)   # Faktura-Bubble des gewählten Vorgangs
-        self.fakt_lab.pack(side="left", padx=(10, 0))
         pid = str(self.raw.get("project_id") or last.get("project_id") or "")
         pi = next((i for i, (_, p) in enumerate(self.projects) if str(p["id"]) == pid), 0)
         self.cb_proj.current(pi)
         self._fill_tasks(str(self.raw.get("project_task_id") or last.get("task_id") or ""))
         self.cb_proj.bind("<<ComboboxSelected>>", lambda ev: (self._fill_tasks(None), self.validate()))
         self.cb_task.bind("<<ComboboxSelected>>", lambda ev: (self._upd_fakt(), self.validate()))
+        self.cb_proj.bind("<<ComboboxSelected>>", lambda ev: self._upd_fakt(), add="+")
 
         # --- Datum / Von / Bis / Dauer
         lab(2, "Zeit")
@@ -2707,6 +2761,19 @@ class BookingEditor:
             bt.bind("<Button-1>", lambda ev, v=val: self._set_loc(v))
             self.loc_btns[val] = bt
         self._set_loc(self.loc)
+        # --- Fakturierbarkeit (rechts daneben, gleiche Darstellung; fest in ZEP = nur ein Wert)
+        tk.Label(lf, text="Fakturierbarkeit", font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff").pack(
+            side="left", padx=(22, 8))
+        self.fakt_btns = {}
+        for val, text in FAKT_OPTIONS:
+            bt = tk.Label(lf, text=f"  {text}  ", font=Picker.FONT_SMALL, padx=10, pady=5, cursor="hand2")
+            bt.pack(side="left", padx=(0, 6))
+            bt.bind("<Button-1>", lambda ev, v=val: self._set_fakt(v, user=True))
+            self.fakt_btns[val] = bt
+        self.fakt_hint = tk.Label(lf, text="", font=Picker.FONT_SMALL, fg="#8a948a", bg="#ffffff")
+        self.fakt_hint.pack(side="left")
+        self.fakt, self.fakt_fixed = True, False
+        self._upd_fakt(initial=True)
 
         # --- Bemerkung
         lab(4, "Bemerkung")
@@ -2783,12 +2850,43 @@ class BookingEditor:
             self.cb_task.current(i)
         self._upd_fakt()
 
-    def _upd_fakt(self):
+    def _upd_fakt(self, initial=False):
+        """Vorbelegung/Sperre der Fakturierbarkeit passend zum gewählten Vorgang."""
         t = self.task()
-        if not hasattr(self, "fakt_lab") or t is None:
+        if not hasattr(self, "fakt_btns") or t is None:
             return
-        act = self.raw.get("activity_id") if str(t["id"]) == str(self.raw.get("project_task_id")) else None
-        set_fakt_pill(self.fakt_lab, self.app.billable_of(t["id"], act), long=True)
+        b = self.app.cfg["booking"]
+        idx = fakt_index(self.app.data)
+        same = str(t["id"]) == str(self.raw.get("project_task_id"))
+        act = (self.raw.get("activity_id") if same and self.raw.get("activity_id")
+               else str(t.get("default_activity") or b.get("activity_id", "10")))
+        default, self.fakt_fixed = fakt_choice(idx, t["id"], act, b.get("billable", True))
+        if self.fakt_fixed:
+            value = default
+        elif same and self.raw:                 # bestehende Buchung: ihre Einstellung
+            value = row_billable(idx, dict(self.raw, activity_id=act))
+        elif initial or not getattr(self, "fakt_touched", False):
+            value = default
+        else:
+            value = self.fakt
+        self._set_fakt(value)
+
+    def _set_fakt(self, val, user=False):
+        if user:
+            if self.fakt_fixed:
+                return
+            self.fakt_touched = True
+        self.fakt = val
+        for bt in self.fakt_btns.values():
+            bt.pack_forget()
+        for v, bt in self.fakt_btns.items():
+            on = v == val
+            if self.fakt_fixed and not on:      # fest in ZEP: nur der vorgegebene Wert
+                continue
+            bt.pack(side="left", padx=(0, 6), before=self.fakt_hint)
+            bt.configure(bg=Picker.ACCENT if on else "#e4e8e4", fg="#ffffff" if on else "#3b443b",
+                         cursor="arrow" if self.fakt_fixed else "hand2")
+        self.fakt_hint.configure(text="fest in ZEP" if self.fakt_fixed else "")
 
     def task(self):
         i = self.cb_task.current()
@@ -2889,9 +2987,7 @@ class BookingEditor:
                "task": t.get("label") or t["name"],
                "note": self.e_note.get().strip(),
                "project_id": p["id"], "project_task_id": t["id"], "activity_id": act,
-               "billable": "ja" if is_billable(fakt_index(self.app.data), t["id"], act,
-                                               self.raw.get("billable", "ja") != "nein"
-                                               if self.raw else b.get("billable", True)) else "nein",
+               "billable": "ja" if self.fakt else "nein",
                "work_location": self.loc}
         try:
             save_booking(row, self.bk)
@@ -3150,9 +3246,7 @@ class Overview:
         self.draw_pie(canvas, [(e["hours"], self.color_for(pid)) for pid, e in parts], total)
         # Faktura: fakturierbare Stunden gegen das Soll (Tag 8 h, Monat 160 h; config.json)
         idx = fakt_index(self.app.data)
-        billed = sum(b["hours"] for b in rows
-                     if is_billable(idx, b["raw"].get("project_task_id"), b["raw"].get("activity_id"),
-                                    b["raw"].get("billable", "ja") != "nein"))
+        billed = sum(b["hours"] for b in rows if row_billable(idx, b["raw"]))
         cfg = self.app.cfg
         target = float(cfg.get("faktura_month_h", 160) if view == "month" else cfg.get("faktura_day_h", 8))
         fcv = tk.Canvas(left, width=260, height=330, bg=self.BG, highlightthickness=0)
@@ -3180,10 +3274,16 @@ class Overview:
                     if bk["pid"] == pid and tid in budgets and tid not in seen:
                         seen[tid] = bk["task"]
                 extra.append([(name, budgets[tid]) for tid, name in seen.items()])
-            self.table(right, ["", "Projekt", "", "Stunden", "Anteil"],
-                       [(self.color_for(pid), *split_name(e["project"]), fmt_h(e["hours"]),
+            fidx = fakt_index(self.app.data)
+            fakt = {pid: sum(bk["hours"] for bk in rows if bk["pid"] == pid and row_billable(fidx, bk["raw"]))
+                    for pid, _ in parts}
+            fsum = sum(fakt.values())
+            self.table(right, ["", "Projekt", "", "Fakt.", "Nicht fakt.", "Gesamt", "Anteil"],
+                       [(self.color_for(pid), *split_name(e["project"]), fmt_h0(fakt[pid]),
+                         fmt_h0(e["hours"] - fakt[pid]), fmt_h(e["hours"]),
                          f"{e['hours'] / total * 100:.0f} %" if total else "–") for pid, e in parts],
-                       footer=("", "Summe", "", fmt_h(total), "100 %"), extra=extra)
+                       footer=("", "Summe", "", fmt_h(fsum), fmt_h(total - fsum), fmt_h(total), "100 %"),
+                       extra=extra)
         else:
             groups = {}
             # Reihenfolge: erste Buchung des Tages zuerst; vorgemerkte Löschungen an ihrer
@@ -3275,10 +3375,12 @@ class Overview:
         grey, red = "#a8b0a8", "#c62828"
         strike = (Picker.FONT[0], Picker.FONT[1], "overstrike")
         _, rv, rb = parse_ref(bk["ref"])
-        vals = ("", f"⇪ {rv}–{rb}", bk["task"], bk["note"] or "", fmt_h(bk["hours"]))
+        fb = row_billable(fakt_index(self.app.data), bk["raw"])
+        h = fmt_h(bk["hours"])
+        vals = ("", f"⇪ {rv}–{rb}", bk["task"], bk["note"] or "", h if fb else "", "" if fb else h, h)
         for c, val in enumerate(vals):
-            lab = tk.Label(parent, text=val, font=strike if c in (2, 3, 4) else Picker.FONT, bg=bg,
-                           fg=grey, anchor="e" if c == 4 else "w", justify="left")
+            lab = tk.Label(parent, text=val, font=strike if c >= 2 else Picker.FONT, bg=bg,
+                           fg=grey, anchor="e" if c >= 4 else "w", justify="left")
             lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
             if c == 1:
                 lab.configure(fg=red)            # ⇪ = Löschung muss noch nach ZEP
@@ -3286,7 +3388,7 @@ class Overview:
                 lab.configure(wraplength=360)
         undo = tk.Label(parent, text="↺", font=Picker.FONT, bg=bg, fg="#8a948a", cursor="hand2",
                         padx=8, anchor="center")
-        undo.grid(row=r, column=5, sticky="nsew", ipady=5)
+        undo.grid(row=r, column=7, sticky="nsew", ipady=5)
         undo.bind("<Enter>", lambda ev: undo.configure(fg=Picker.ACCENT))
         undo.bind("<Leave>", lambda ev: undo.configure(fg="#8a948a"))
         undo.bind("<Button-1>", lambda ev, bk=bk: self.restore(bk))
@@ -3309,21 +3411,24 @@ class Overview:
         Vorgänge des Tages), darunter die Buchungen."""
         import tkinter as tk
         SyncLabel = _sync_label_class()
+        fidx = fakt_index(self.app.data)
         budgets, fetched = budget_info
         any_budget = False
         white, stripe, grey = "#ffffff", "#f4f7f4", "#5f6b5f"
         bold = (Picker.FONT[0], Picker.FONT[1], "bold")
-        titles = ["", "Zeit", "Vorgang", "Bemerkung", "Stunden"]
+        titles = ["", "Zeit", "Vorgang", "Bemerkung", "Fakt.", "Nicht fakt.", "Gesamt"]
+        NUM, X = 4, 7                            # erste Stundenspalte, Spalte für ✕/↺
         notes, heads = [], []
         for c, h in enumerate(titles):
             tk.Label(parent, text=h, font=Picker.FONT_SMALL, fg=grey, bg=white,
-                     anchor="e" if h == "Stunden" else "w").grid(
+                     anchor="e" if c >= NUM else "w").grid(
                 row=0, column=c, sticky="ew", padx=(14 if c == 0 else 8, 8), pady=(10, 2))
         r = 1
         for pid, items in groups.items():
             code, desc = split_name(items[0]["project"])
             sub = sum(bk["hours"] for bk in items if bk["op"] != "delete")
-            tk.Frame(parent, height=1, bg="#e3e7e3").grid(row=r, column=0, columnspan=6, sticky="ew",
+            sub_f = sum(bk["hours"] for bk in items if bk["op"] != "delete" and row_billable(fidx, bk["raw"]))
+            tk.Frame(parent, height=1, bg="#e3e7e3").grid(row=r, column=0, columnspan=X + 1, sticky="ew",
                                                          padx=10, pady=(8, 0))
             r += 1
             tk.Label(parent, text="■", font=("Helvetica", 17), fg=self.color_for(pid), bg=white).grid(
@@ -3332,8 +3437,10 @@ class Overview:
                             anchor="w", justify="left", wraplength=520)
             head.grid(row=r, column=1, columnspan=3, sticky="nsew", ipadx=8, ipady=6)
             heads.append(head)
-            tk.Label(parent, text=fmt_h(sub), font=bold, bg=white, anchor="e").grid(
-                row=r, column=4, sticky="nsew", ipadx=8, ipady=6)
+            for c, val in ((NUM, fmt_h0(sub_f)), (NUM + 1, fmt_h0(sub - sub_f)), (NUM + 2, fmt_h(sub))):
+                tk.Label(parent, text=val, font=bold if c == NUM + 2 else Picker.FONT, bg=white,
+                         fg="#1b1b1b" if c == NUM + 2 else grey, anchor="e").grid(
+                    row=r, column=c, sticky="nsew", ipadx=8, ipady=6)
             r += 1
             seen = []
             for bk in items:
@@ -3361,7 +3468,9 @@ class Overview:
                     r = self.deleted_row(parent, r, bk, bg)
                     continue
                 mark = {None: "✓ ", "update": "✎ "}.get(bk["op"], "")
-                vals = ("", f"{mark}{bk['from']}–{bk['to']}", bk["task"], bk["note"], fmt_h(bk["hours"]))
+                fb = row_billable(fidx, bk["raw"])
+                vals = ("", f"{mark}{bk['from']}–{bk['to']}", bk["task"], bk["note"],
+                        fmt_h(bk["hours"]) if fb else "", "" if fb else fmt_h(bk["hours"]), fmt_h(bk["hours"]))
                 cells, extra = [], []
                 for c, val in enumerate(vals):
                     if c == 2:      # Vorgang + Faktura-Bubble in einem Rahmen, der die Farbe mitnimmt
@@ -3370,16 +3479,16 @@ class Overview:
                         lab = SyncLabel(cell, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b", anchor="w",
                                         justify="left", cursor="hand2")
                         lab.pack(side="left", fill="y", ipadx=8, ipady=5)
-                        pill = fakt_pill(cell, self.app.billable_of(bk["raw"].get("project_task_id"),
-                                                                    bk["raw"].get("activity_id")), size=10)
+                        pill = fakt_pill(cell, row_billable(fidx, bk["raw"]), size=10)
                         if pill:
                             pill.pack(side="left", padx=(0, 8))
                             extra.append(pill)
                         extra.append(cell)
                         cells.append(lab)
                         continue
-                    lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg, fg="#1b1b1b",
-                                   anchor="e" if c == 4 else "w", justify="left",   # vertikal mittig
+                    lab = tk.Label(parent, text=val, font=Picker.FONT, bg=bg,
+                                   fg="#8a948a" if c in (NUM, NUM + 1) else "#1b1b1b",
+                                   anchor="e" if c >= NUM else "w", justify="left",   # vertikal mittig
                                    cursor="hand2")
                     lab.grid(row=r, column=c, sticky="nsew", ipadx=8, ipady=5)
                     cells.append(lab)
@@ -3394,7 +3503,7 @@ class Overview:
                             lab.configure(text="⚠  Bemerkung fehlt", fg="#8a5a00", bg="#fff3c4")
                 x = tk.Label(parent, text="✕", font=Picker.FONT, bg=bg, fg="#b0b8b0",
                              cursor="hand2", padx=8, anchor="center")
-                x.grid(row=r, column=5, sticky="nsew", ipady=5)
+                x.grid(row=r, column=X, sticky="nsew", ipady=5)
                 # ganze Zeile: Hover hervorheben, Klick = bearbeiten; ✕ markiert sie rot
                 row = {"cells": cells + [x], "orig": {c: (c.cget("bg"), c.cget("fg"))
                                                       for c in cells + [x]}, "marked": False, "sel": False}
@@ -3414,12 +3523,15 @@ class Overview:
                     c.bind("<Leave>", lambda ev, h=hover: h(False))
                     c.bind("<Button-1>", lambda ev, bk=bk: self.edit(bk))
                 r += 1
-        tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=6, sticky="ew",
+        tk.Frame(parent, height=1, bg="#cfd5cf").grid(row=r, column=0, columnspan=X + 1, sticky="ew",
                                                        padx=10, pady=(8, 0))
         tk.Label(parent, text="Summe", font=bold, bg=white, anchor="w").grid(
             row=r + 1, column=1, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
-        tk.Label(parent, text=fmt_h(total), font=bold, bg=white, anchor="e").grid(
-            row=r + 1, column=4, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
+        tot_f = sum(bk["hours"] for items in groups.values() for bk in items
+                    if bk["op"] != "delete" and row_billable(fidx, bk["raw"]))
+        for c, val in ((NUM, fmt_h(tot_f)), (NUM + 1, fmt_h(total - tot_f)), (NUM + 2, fmt_h(total))):
+            tk.Label(parent, text=val, font=bold, bg=white, anchor="e").grid(
+                row=r + 1, column=c, sticky="nsew", ipadx=8, ipady=8, pady=(0, 6))
         self.add_button(parent).grid(row=r + 2, column=1, columnspan=3, sticky="w",
                                      padx=8, pady=(2, 14))
         hints = []
@@ -3433,7 +3545,7 @@ class Overview:
                      justify="left", wraplength=480).grid(
                 row=r + 3 + k, column=1, columnspan=3, sticky="w", padx=8,
                 pady=(0, 12 if k == len(hints) - 1 else 2))
-        tk.Frame(parent, width=10, bg=white).grid(row=0, column=5, sticky="ns")
+        tk.Frame(parent, width=10, bg=white).grid(row=0, column=X, sticky="ns")
         parent.columnconfigure(3, weight=1)
 
         def rewrap(ev=None):
@@ -3458,7 +3570,8 @@ class Overview:
     def table(self, parent, headers, rows, footer, extra=None):
         """Monatstabelle; extra[i] = [(Vorgang, Budget), ...] -> Zeile „Restbudget“ unter Projekt i."""
         import tkinter as tk
-        num_cols = {i for i, h in enumerate(headers) if h in ("Stunden", "Anteil")}
+        num_cols = {i for i, h in enumerate(headers) if h in ("Stunden", "Anteil", "Fakt.", "Nicht fakt.",
+                                                              "Gesamt")}
         for c, h in enumerate(headers):
             tk.Label(parent, text=h, font=Picker.FONT_SMALL, fg="#5f6b5f", bg="#ffffff",
                      anchor="e" if c in num_cols else "w").grid(
@@ -4222,6 +4335,11 @@ class App:
         start, end, sel = datetime.fromisoformat(st["start"]), datetime.now(), st.get("sel", {})
         note0 = st.get("note", "")
         loc0 = st.get("location") or self.cfg["booking"].get("work_location", "remote")
+        fakt0, fakt_fixed = fakt_choice(fakt_index(self.data), sel.get("task_id"),
+                                        sel.get("activity_id") or self.cfg["booking"].get("activity_id", "10"),
+                                        self.cfg["booking"].get("billable", True))
+        if sel.get("billable") is not None and not fakt_fixed:
+            fakt0 = bool(sel["billable"])
         # state.json bleibt bestehen, bis wirklich gebucht oder bewusst gelöscht wurde –
         # so geht bei Absturz, Zeitüberschreitung oder Schreibfehler nichts verloren.
         defaults = {"date": f"{start:%d.%m.%Y}", "from": f"{start:%H:%M}", "to": f"{end:%H:%M}"}
@@ -4303,17 +4421,19 @@ class App:
         def done(choice):
             note = self.picker.entry_text           # Bemerkung bleibt in jedem Fall erhalten
             loc = (self.picker.field_values or {}).get("loc", loc0)
+            fakt = (self.picker.field_values or {}).get("fakt", fakt0)
+            sel_b = dict(sel, billable=bool(fakt))     # gewählte Fakturierbarkeit reist mit der Auswahl
             vals = self.picker.field_values or defaults
             try:
                 s_dt, e_dt = parse(vals) if not validate(vals) else (start, end)
             except ValueError:
                 s_dt, e_dt = start, end
             if choice == "discard":              # Zeitänderung verwerfen -> ursprüngliche Zeiten
-                self.resume(start, sel, note, loc)
+                self.resume(start, sel_b, note, loc)
             elif choice in (True, False):
-                self.finish(s_dt, e_dt, sel, choice, note, loc)
+                self.finish(s_dt, e_dt, sel_b, choice, note, loc)
             else:                                # Fortsetzen, Esc, Zeitüberschreitung
-                self.resume(s_dt, sel, note, loc)
+                self.resume(s_dt, sel_b, note, loc)
 
         log(f"■ Gestoppt nach {fmt_duration(end - start)} – Rückfrage: fortsetzen, behalten oder löschen?")
         self.blink(GREEN)
@@ -4322,11 +4442,15 @@ class App:
                  ("✕  Beenden und löschen  –  nichts buchen", False)]
         self.wheel_acc = 0
         self.picker.open(f"{fmt_duration(end - start)} erfasst", items, 0, done, geo_key="picker_stop",
-                         info=self.running_info(sel, start)[:2],
+                         info=[r if r[0] != "Vorgang" else (r[0], r[1][0])      # Bubble steht unten
+                               for r in self.running_info(sel, start)[:2]],
                          fields=[("date", "Datum", defaults["date"], 11),
                                  ("from", "Von", defaults["from"], 6),
                                  ("to", "Bis", defaults["to"], 6),
-                                 ("loc", "Einsatzort", loc0, None, LOCATIONS)],
+                                 ("loc", "Einsatzort", loc0, None, LOCATIONS),
+                                 ("fakt", "Fakturierbarkeit", fakt0, None,
+                                  [(fakt0, FAKT_NAMES[fakt0])] if fakt_fixed else FAKT_OPTIONS,
+                                  "fest in ZEP" if fakt_fixed else "")],
                          validate=validate, on_fields=refresh, visual=visual,
                          error_items=[("↩  Änderung verwerfen und fortsetzen", "discard")],
                          entry=note0 or self.cfg["booking"].get("default_note", ""),
@@ -4347,7 +4471,8 @@ class App:
         if sel.get("task_path"):
             task += f"   [{sel['task_path']}]"
         rows = [("Projekt", f"{code}  ·  {desc}" if code else desc or "–"),
-                ("Vorgang", (task, self.billable_of(sel.get("task_id"), sel.get("activity_id")))),
+                ("Vorgang", (task, sel["billable"] if sel.get("billable") is not None
+                             else self.billable_of(sel.get("task_id"), sel.get("activity_id")))),
                 ("Erfasst seit", f"{start:%H:%M:%S} Uhr")]
         if location:
             rows.append(("Einsatzort", LOCATION_NAMES.get(location, location)))
