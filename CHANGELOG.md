@@ -7,8 +7,8 @@
   Taskleiste (Windows: Arbeitsbereich ohne Taskleiste, Mac: über dem Dock) mit Projekt, Vorgang und
   sekundengenauer Laufzeit; ohne Erfassung grau „Keine Erfassung · F10 oder Klick = starten“.
 - Bei laufender Erfassung nach 5 s zusammengeschoben auf den grünen Balken mit „»“ (`overlay_collapse_s`,
-  `0` = nie); Klick darauf klappt auf (startet nichts), danach nach 5 s wieder zu; unter der Maus bleibt
-  sie offen.
+  `0` = nie), in gleicher Höhe; Maus darüber klappt auf (startet nichts), 5 s nach dem Verlassen
+  wieder zu.
 - Klick = Knopfdruck (Doppelklick = Übersicht). Verschwindet, sobald der timeBuzzer steckt.
   `"overlay": false` schaltet es ab.
 

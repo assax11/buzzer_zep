@@ -23,7 +23,7 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 - **Einblendung ohne Hardware:** Ist kein timeBuzzer angeschlossen, zeigt eine kleine Einblendung
   unten links über der Taskleiste Projekt, Vorgang und Laufzeit der laufenden Erfassung (sonst
   „Keine Erfassung“). Klick = wie Knopfdruck. Bei laufender Erfassung schiebt sie sich nach 5 s
-  auf den grünen Balken mit „»“ zusammen; ein Klick darauf klappt sie wieder auf. Abschaltbar mit
+  auf den grünen Balken mit „»“ zusammen (gleiche Höhe); Maus darüber klappt sie wieder auf. Abschaltbar mit
   `"overlay": false`.
 - **Fakturierbarkeit wählen:** Im Beenden-Popup und im Bearbeiten-Dialog steht rechts neben dem
   Einsatzort die Auswahl „fakturierbar / nicht fakturierbar“, vorbelegt wie in ZEP. Gibt ZEP sie
@@ -130,7 +130,7 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | `hotkey` | `"F10"` | Globale Taste, die wie ein Knopfdruck wirkt (einmal/doppelt). Auch mit Zusatztasten, z. B. `"ctrl+alt+z"`, `"F9"`; `""` = aus. Erlaubt: `ctrl`/`strg`, `alt`, `shift`, `win`/`cmd` + `F1`–`F24`, Buchstabe, Ziffer, `home`, `end`, `insert`, `pause` (nur Windows). |
 | `hotkey_with_hardware` | `false` | `false` = Taste nur belegen, solange kein timeBuzzer angeschlossen ist (sobald er steckt, ist z. B. F10 wieder für andere Programme frei; nach dem Abziehen wieder aktiv). `true` = Taste immer belegen. |
 | `overlay` | `true` | Ohne angeschlossenen timeBuzzer: kleine Einblendung unten links über der Taskleiste mit Projekt, Vorgang und Laufzeit (bzw. „Keine Erfassung“). Klick darauf = Knopfdruck, Doppelklick = Übersicht. `false` = aus. |
-| `overlay_collapse_s` | `5` | Bei laufender Erfassung schiebt sich die Einblendung nach so vielen Sekunden auf den grünen Balken mit „»“ zusammen; Klick darauf klappt sie wieder auf. `0` = nie zusammenschieben. |
+| `overlay_collapse_s` | `5` | Bei laufender Erfassung schiebt sich die Einblendung nach so vielen Sekunden auf den grünen Balken mit „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf, 5 s nach dem Verlassen wieder zu. `0` = nie zusammenschieben. |
 | `bounce_s` | `0.08` | Entprellen: Drücke innerhalb dieser Sekunden zählen nur einmal. |
 | `double_press_s` | `0.4` | Zeitfenster für den Doppeldruck (= Übersicht öffnen). Größer = Doppeldruck leichter, Einzeldruck reagiert aber später. |
 

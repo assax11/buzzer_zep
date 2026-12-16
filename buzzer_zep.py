@@ -3783,7 +3783,7 @@ class Overlay:
     (config "overlay": false = aus). Zeigt Projekt, Vorgang und Laufzeit der Erfassung bzw.
     „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
     Bei laufender Erfassung schiebt sie sich nach overlay_collapse_s (5 s) auf den grünen Balken mit
-    „>>“ zusammen; ein Klick darauf klappt sie wieder auf (danach erneut nach 5 s zu)."""
+    „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf, 5 s nach dem Verlassen wieder zu."""
     BG, LINE = "#ffffff", "#cfd5cf"
 
     def __init__(self, root, app):
@@ -3809,7 +3809,7 @@ class Overlay:
             pass
         w.configure(bg=self.LINE)
         box = tk.Frame(w, bg=self.BG)
-        box.pack(padx=1, pady=1)
+        box.pack(padx=1, pady=1, fill="both", expand=True)
         self.stripe = tk.Frame(box, width=5, bg=Picker.ACCENT)
         self.stripe.pack(side="left", fill="y")
         body = self.body = tk.Frame(box, bg=self.BG)
@@ -3825,8 +3825,8 @@ class Overlay:
         for wid in (w, box, body, self.l1, self.l2, self.lt, self.stripe, self.arrow):
             wid.configure(cursor="hand2")
             wid.bind("<Button-1>", self.click)
-        w.bind("<Enter>", lambda ev: setattr(self, "hover", True))
-        w.bind("<Leave>", lambda ev: setattr(self, "hover", False))
+        w.bind("<Enter>", self.enter)
+        w.bind("<Leave>", self.leave)
         self.collapsed, self.running = False, None
         self.opened_at = time.monotonic()
         self.tick()
@@ -3845,9 +3845,18 @@ class Overlay:
             return
         self.app.key_q.put("click")              # gleicher Weg wie die Taste (inkl. Doppeldruck)
 
+    def enter(self, ev=None):                    # Maus darüber: aufklappen
+        self.hover = True
+        self.expand()
+
+    def leave(self, ev=None):                    # 5 s nach dem Verlassen wieder zusammenschieben
+        self.hover = False
+        self.opened_at = time.monotonic()
+
     def collapse(self):
         if self.collapsed or not self.is_open():
             return
+        self.fixed_h = self.win.winfo_height()   # Höhe der vollen Anzeige beibehalten
         self.collapsed = True
         self.body.pack_forget()
         self.arrow.pack(side="left", fill="y")
@@ -3860,6 +3869,7 @@ class Overlay:
         self.collapsed = False
         self.arrow.pack_forget()
         self.body.pack(side="left", padx=(10, 12), pady=6)
+        self.win.geometry("")                    # wieder natürliche Größe
         self.place()
 
     @staticmethod
@@ -3901,6 +3911,8 @@ class Overlay:
         w = self.win
         w.update_idletasks()
         ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
+        if self.collapsed and getattr(self, "fixed_h", 0) > wh:
+            wh = self.fixed_h
         left, bottom = 0, w.winfo_screenheight()
         if sys.platform == "win32":
             try:
@@ -3915,10 +3927,11 @@ class Overlay:
             bottom -= 80                         # Platz für das Dock
         else:
             bottom -= 48
-        key = (left, bottom, ww, wh)
+        key = (left, bottom, ww, wh, self.collapsed)
         if key != self.key:
             self.key = key
-            w.geometry(f"+{left + 12}+{bottom - wh - 12}")
+            size = f"{ww}x{wh}" if self.collapsed else ""
+            w.geometry(f"{size}+{left + 12}+{bottom - wh - 12}")
 
 
 # =========================================================================== Taste
