@@ -1,61 +1,68 @@
 # Changelog
 
-## Noch nicht veröffentlicht
+## Release 0.8 – noch nicht veröffentlicht
 
-### Geändert: Einblendung auch mit timeBuzzer, kein Start-Popup mehr
-- Mit angeschlossenem timeBuzzer erscheint die Einblendung unten links, sobald eine Erfassung läuft,
-  und verschwindet nach dem Buchen/Löschen wieder (ohne timeBuzzer weiterhin immer sichtbar).
-- Das kurze Info-Popup nach dem Start einer Erfassung ist entfallen (Option `start_popup_s` entfernt).
-  Das Popup bei Berührung des Knopfs (`touch_popup`) bleibt.
+Änderungen seit Release 0.7.
 
-### Neu: Einblendung ohne Hardware
-- Solange kein timeBuzzer angeschlossen ist: kleines, immer sichtbares Fenster unten links über der
-  Taskleiste (Windows: Arbeitsbereich ohne Taskleiste, Mac: über dem Dock) mit Projekt, Vorgang und
-  sekundengenauer Laufzeit; ohne Erfassung grau „Keine Erfassung · F10 oder Klick = starten“.
-- Bei laufender Erfassung nach 5 s zusammengeschoben auf den grünen Balken mit „»“ (`overlay_collapse_s`,
-  `0` = nie), in gleicher Höhe; Maus darüber klappt auf (startet nichts), 5 s nach dem Verlassen
-  wieder zu.
-- Klick = Knopfdruck (Doppelklick = Übersicht). Verschwindet, sobald der timeBuzzer steckt.
-  `"overlay": false` schaltet es ab.
+### Neu: Faktura im Blick
+- **Faktura-Ring** in Tages- und Monatsübersicht unter der Projekt-Kreisgrafik: fakturierbare
+  Stunden gegen das Soll (8 h pro Tag, 160 h pro Monat; einstellbar mit `faktura_day_h` /
+  `faktura_month_h`).
+  - Zuerst füllen die fakturierbaren Stunden (grün) den Ring, danach die nicht fakturierbaren
+    (gelb). Was über das Soll hinausgeht, erscheint als **Überstunden im inneren Ring**.
+    Beispiel bei 8 h Soll: 7,5 h fakturierbar + 1,5 h nicht → außen 7,5 h grün + 0,5 h gelb,
+    innen 1 h gelb.
+  - In der Mitte Stunden und Prozent, darunter Soll, Überstunden und eine feste Legende.
+- **Fakturierbarkeit aus ZEP:** Der Projektabgleich liest, wie ZEP jeden Vorgang voreinstellt
+  (fakturierbar ja/nein, fest oder änderbar), und speichert das in `projects.json`.
+  Einmal „Projekte & Budgets aktualisieren“ ausführen, damit die Daten da sind.
+- **Fakturierbarkeit wählen:** Im Beenden-Popup und im Bearbeiten-Dialog steht rechts neben dem
+  Einsatzort die Auswahl „fakturierbar / nicht fakturierbar“, vorbelegt wie in ZEP. Gibt ZEP den
+  Wert fest vor, ist nur dieser zu sehen („fest in ZEP“). Die Wahl wird gespeichert und beim
+  Übertragen in ZEP gesetzt; eine nachträgliche Änderung markiert die Buchung zum Abgleich.
+- **Faktura-Bubble:** grünes „€“ bzw. graues „kein €“ neben dem Vorgang – in Projekt- und
+  Vorgangsauswahl, Tagesübersicht und Info-Popup.
+- **Stunden aufgeteilt:** Tages- und Monatsübersicht zeigen die Spalten „Fakt.“, „Nicht fakt.“ und
+  „Gesamt“ – je Buchung, je Projekt und in der Summe.
 
-### Neu: Fakturierbarkeit wählen und Stunden aufteilen
-- Beenden-Popup und Bearbeiten-Dialog: Auswahl „Fakturierbarkeit“ (fakturierbar / nicht fakturierbar)
-  rechts neben dem Einsatzort, gleiche Darstellung. Vorbelegung aus ZEP; fest vorgegebene Werte
-  (gesperrte Checkbox in ZEP) zeigen nur den einen Wert mit „fest in ZEP“.
-- Die Wahl landet in der CSV-Spalte `billable`, zählt für Ring, Tabellen und Bubbles und wird beim
-  ZEP-Abgleich als Checkbox „fakturierbar“ gesetzt (nur wenn ZEP sie nicht sperrt). Eine Änderung
-  markiert die Buchung zum Abgleich.
-- Regel: fest in ZEP → ZEP-Wert, sonst die gewählte Einstellung, ohne Eintrag die ZEP-Voreinstellung.
-- Tages- und Monatsübersicht: Spalten „Fakt.“, „Nicht fakt.“, „Gesamt“ statt „Stunden“
-  (Buchungen, Projekt-Zwischensummen, Summe).
+### Neu: Bedienung ohne Hardware
+- **Taste statt Knopf:** F10 (einstellbar mit `hotkey`, z. B. `"ctrl+alt+z"`) wirkt überall wie ein
+  Druck auf den Drehknopf: einmal = Erfassung starten/beenden, zweimal schnell = Übersicht.
+  Funktioniert unter Windows und macOS ohne Zusatzpaket. Das Programm startet auch ohne
+  angelernten Knopf.
+- Ist der timeBuzzer angeschlossen, gibt das Programm die Taste frei, damit andere Programme sie
+  wieder nutzen können (`"hotkey_with_hardware": true` = Taste immer belegen).
+- **Einblendung unten links** über der Taskleiste mit Projekt, Vorgang und sekundengenauer Laufzeit.
+  - Ohne timeBuzzer immer sichtbar (sonst „Keine Erfassung“), mit timeBuzzer nur während einer
+    Erfassung.
+  - Bei laufender Erfassung schiebt sie sich nach 5 s auf den grünen Balken mit „»“ zusammen
+    (gleiche Höhe); Maus darüber klappt sie auf (`overlay_collapse_s`).
+  - Klick = Knopfdruck, Doppelklick = Übersicht. Abschaltbar mit `"overlay": false`.
 
-### Neu: Faktura-Bubble
-- Grünes „€“ bzw. graues „kein €“ neben dem Vorgang: Vorgangsauswahl, Projektauswahl (wenn alle
-  Vorgänge gleich), Beenden-/Info-Popup („€ fakturierbar“ / „nicht fakturierbar“), Tagesübersicht
-  und Bearbeiten-Dialog (aktualisiert sich bei Vorgangswechsel). Grundlage wie beim Faktura-Ring.
+### Übersicht
+- **Monatsübersicht:** Restbudget der im Monat gebuchten Vorgänge unter jedem Projekt, wie in der
+  Tagesansicht.
+- Überschrift „Projekte“ über der Kreisgrafik, etwas mehr Abstand zum Faktura-Ring.
+- **Kreisgrafiken unter Windows geglättet** (ohne kantige Ränder). Braucht einmalig
+  `pip install pillow`; ohne Pillow läuft alles wie bisher.
 
-### Neu: Bedienung per Taste (ohne Hardware)
-- `"hotkey": "F10"` in `config.json` (Standard F10, auch z. B. `"ctrl+alt+z"`, `""` = aus) wirkt global
-  wie der Druck auf den Drehknopf (einfach/doppelt). Windows über RegisterHotKey, macOS über Carbon
-  RegisterEventHotKey (beides ohne Zusatzpaket), Linux über das optionale Paket `pynput`. pynput wird
-  auf dem Mac bewusst nicht genutzt: es stürzt auf aktuellem macOS ab (Layoutabfrage im Nebenthread). Danach bekommt das Popup den Fokus (Pfeile/Enter/Esc).
-- Ist der timeBuzzer angeschlossen, wird die Taste freigegeben (wieder nutzbar für andere Programme),
-  nach dem Abziehen wieder belegt. `"hotkey_with_hardware": true` = Taste immer belegen.
-- Start auch ohne angelernten Knopf möglich; „Warte auf timeBuzzer“ steht nur noch einmal im Log.
+### Entfallen
+- Das kurze Info-Popup nach dem Start einer Erfassung (Option `start_popup_s`) – die Einblendung
+  unten links ersetzt es. Das Popup bei Berührung des Knopfs bleibt.
 
-### Neu: Faktura-Anzeige in der Übersicht
-- Zweiter Ring unter der Kreisgrafik in Tages- und Monatsansicht: fakturierbare Stunden gegen das
-  Soll (8 h pro Tag, 160 h pro Monat; `faktura_day_h` / `faktura_month_h` in `config.json`).
-- Jeder Ring fasst das Soll: zuerst füllen die **fakturierbaren Stunden (grün)**, danach die
-  **nicht fakturierbaren (gelb)** – erst den äußeren Ring, **Überstunden** dann den inneren Ring.
-  Beispiel 7,5 h fakturierbar + 1,5 h nicht: außen 7,5 h grün + 0,5 h gelb, innen 1 h gelb.
-- Mitte: fakturierbare Stunden und Prozent; darunter Soll, ggf. „+x h Überstunden“ und Legende.
-- Fakturierbarkeit wie in ZEP je Vorgang und Tätigkeit: der Projektabgleich liest die Voreinstellung
-  aus dem Dialog „Projektzeit erfassen“ (`fakturierbarkeitNachVorgangUndTaetigkeit`) und speichert sie
-  als `fakt` in `projects.json`. Neue Buchungen schreiben den passenden Wert in die Spalte `billable`.
-- **Monatsübersicht:** Restbudget der im Monat gebuchten Vorgänge unter jedem Projekt (wie in der Tagesansicht).
-- Kreisgrafiken unter Windows mit Kantenglättung (über Pillow, `pip install pillow`).
-- Solange noch kein Abgleich gelaufen ist, zählt die Spalte `billable` (bisher immer „ja“), mit Hinweis.
+### Behoben
+- macOS: Absturz beim Drücken der Taste (zuerst durch das Paket pynput, dann durch einen nicht
+  gehaltenen Rückruf). Die Taste läuft jetzt über die macOS-eigene Funktion.
+
+### Sonstiges
+- README: ausführliche Beschreibung aller Optionen der `config.json` mit Standardwerten.
+- `requirements.txt`: `pillow` (optional, Windows) und `pynput` (optional, nur Linux).
+
+### Aktualisieren
+- `buzzer_zep.py` ersetzen, Programm neu starten.
+- Einmal „Projekte & Budgets aktualisieren“ ausführen (Fakturierbarkeit je Vorgang).
+- Windows, für glatte Kreisgrafiken: `"%LOCALAPPDATA%\buzzer_zep\venv\Scripts\pip" install pillow`.
+- `config.json`: Eintrag `start_popup_s` kann entfallen; neue Optionen siehe README (alle optional).
 
 ## Release 0.7 – 10.12.2026
 
