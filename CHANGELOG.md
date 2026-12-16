@@ -36,7 +36,8 @@
   - Ohne timeBuzzer immer sichtbar (sonst „Keine Erfassung“), mit timeBuzzer nur während einer
     Erfassung.
   - Bei laufender Erfassung schiebt sie sich nach 5 s auf den grünen Balken mit „»“ zusammen
-    (gleiche Höhe); Maus darüber klappt sie auf (`overlay_collapse_s`).
+    (gleiche Höhe); Maus darüber klappt sie auf, 1 s nach dem Verlassen ist sie wieder zu
+    (`overlay_collapse_s`, `overlay_hover_close_s`).
   - Klick = Knopfdruck, Doppelklick = Übersicht. Abschaltbar mit `"overlay": false`.
 
 ### Übersicht

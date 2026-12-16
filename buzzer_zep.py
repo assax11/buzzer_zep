@@ -3783,7 +3783,8 @@ class Overlay:
     Ohne timeBuzzer immer sichtbar, mit timeBuzzer nur während einer Erfassung. Zeigt Projekt,
     Vorgang und Laufzeit der Erfassung bzw. „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
     Bei laufender Erfassung schiebt sie sich nach overlay_collapse_s (5 s) auf den grünen Balken mit
-    „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf, 5 s nach dem Verlassen wieder zu."""
+    „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf und schon overlay_hover_close_s (1 s)
+    nach dem Verlassen wieder zu."""
     BG, LINE = "#ffffff", "#cfd5cf"
 
     def __init__(self, root, app):
@@ -3792,6 +3793,7 @@ class Overlay:
         self.key = None
         self.collapsed, self.hover, self.running = False, False, None
         self.opened_at = time.monotonic()
+        self.hover_opened, self.close_job = False, None
 
     def is_open(self):
         return self.win is not None and self.win.winfo_exists()
@@ -3855,17 +3857,31 @@ class Overlay:
 
     def enter(self, ev=None):                    # Maus darüber: aufklappen
         self.hover = True
+        if self.close_job is not None:
+            self.root.after_cancel(self.close_job)
+            self.close_job = None
+        if self.collapsed:
+            self.hover_opened = True             # per Mouse-over geöffnet -> schnell wieder zu
         self.expand()
 
-    def leave(self, ev=None):                    # 5 s nach dem Verlassen wieder zusammenschieben
+    def leave(self, ev=None):
         self.hover = False
         self.opened_at = time.monotonic()
+        if self.hover_opened and self.close_job is None:
+            delay = float(self.app.cfg.get("overlay_hover_close_s", 1))
+            self.close_job = self.root.after(int(delay * 1000), self._hover_close)
+
+    def _hover_close(self):
+        self.close_job = None
+        if not self.hover and self.running and self.is_open():
+            self.hover_opened = False
+            self.collapse()
 
     def collapse(self):
         if self.collapsed or not self.is_open():
             return
         self.fixed_h = self.win.winfo_height()   # Höhe der vollen Anzeige beibehalten
-        self.collapsed = True
+        self.collapsed, self.hover_opened = True, False
         self.body.pack_forget()
         self.arrow.pack(side="left", fill="y")
         self.place()
@@ -3904,6 +3920,7 @@ class Overlay:
             self.hidden, self.key = False, None
         if running != self.running:              # Zustand gewechselt -> erst einmal ausgeklappt zeigen
             self.running = running
+            self.hover_opened = False
             self.expand()
         delay = float(self.app.cfg.get("overlay_collapse_s", 5))
         if running and delay > 0 and not self.collapsed and not self.hover \
