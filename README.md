@@ -20,8 +20,8 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   ihrer Lage auf der US-Tastatur, z. B. ist „z“ dort die Taste mit dem Y). Nur Linux braucht `pynput`. Ohne angelernten Knopf startet
   das Programm trotzdem, solange eine Taste gesetzt ist. Ist der timeBuzzer angeschlossen, gibt das
   Programm die Taste frei (Option `hotkey_with_hardware`).
-- **Einblendung ohne Hardware:** Ist kein timeBuzzer angeschlossen, zeigt eine kleine Einblendung
-  unten links über der Taskleiste Projekt, Vorgang und Laufzeit der laufenden Erfassung (sonst
+- **Einblendung unten links:** Ohne timeBuzzer immer, mit timeBuzzer während einer Erfassung zeigt
+  eine kleine Einblendung unten links über der Taskleiste Projekt, Vorgang und Laufzeit der laufenden Erfassung (sonst
   „Keine Erfassung“). Klick = wie Knopfdruck. Bei laufender Erfassung schiebt sie sich nach 5 s
   auf den grünen Balken mit „»“ zusammen (gleiche Höhe); Maus darüber klappt sie wieder auf. Abschaltbar mit
   `"overlay": false`.
@@ -129,7 +129,7 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | `midi_name` | `"timeBuzzer"` | Teil des MIDI-Gerätenamens, nach dem gesucht wird. |
 | `hotkey` | `"F10"` | Globale Taste, die wie ein Knopfdruck wirkt (einmal/doppelt). Auch mit Zusatztasten, z. B. `"ctrl+alt+z"`, `"F9"`; `""` = aus. Erlaubt: `ctrl`/`strg`, `alt`, `shift`, `win`/`cmd` + `F1`–`F24`, Buchstabe, Ziffer, `home`, `end`, `insert`, `pause` (nur Windows). |
 | `hotkey_with_hardware` | `false` | `false` = Taste nur belegen, solange kein timeBuzzer angeschlossen ist (sobald er steckt, ist z. B. F10 wieder für andere Programme frei; nach dem Abziehen wieder aktiv). `true` = Taste immer belegen. |
-| `overlay` | `true` | Ohne angeschlossenen timeBuzzer: kleine Einblendung unten links über der Taskleiste mit Projekt, Vorgang und Laufzeit (bzw. „Keine Erfassung“). Klick darauf = Knopfdruck, Doppelklick = Übersicht. `false` = aus. |
+| `overlay` | `true` | Ohne angeschlossenen timeBuzzer immer, mit timeBuzzer während einer Erfassung: kleine Einblendung unten links über der Taskleiste mit Projekt, Vorgang und Laufzeit (bzw. „Keine Erfassung“). Klick darauf = Knopfdruck, Doppelklick = Übersicht. `false` = aus. |
 | `overlay_collapse_s` | `5` | Bei laufender Erfassung schiebt sich die Einblendung nach so vielen Sekunden auf den grünen Balken mit „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf, 5 s nach dem Verlassen wieder zu. `0` = nie zusammenschieben. |
 | `bounce_s` | `0.08` | Entprellen: Drücke innerhalb dieser Sekunden zählen nur einmal. |
 | `double_press_s` | `0.4` | Zeitfenster für den Doppeldruck (= Übersicht öffnen). Größer = Doppeldruck leichter, Einzeldruck reagiert aber später. |
@@ -148,7 +148,6 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 |---|---|---|
 | `picker_timeout_s` | `30` | Auswahl-/Beenden-Popup schließt sich nach so vielen Sekunden ohne Bedienung (eine laufende Erfassung läuft weiter, es geht nichts verloren). |
 | `overview_timeout_s` | `60` | Übersicht schließt sich nach so vielen Sekunden ohne Bedienung (nicht während Bearbeiten/ZEP-Abgleich). |
-| `start_popup_s` | `1.5` | Beim Start einer Erfassung kurz die Info (Projekt, Vorgang, Zeit) zeigen; `0` = aus. |
 | `touch_popup` | `true` | Info-Popup bei Berührung des Knopfs (nur bei laufender Erfassung). Funktioniert nicht an jedem Rechner (Windows-PC: `false`). |
 | `touch_active_low` | `true` | Richtung des Berührungssignals (CC 81): `true` = Werte < 64 bedeuten „Hand da“. |
 | `touch_hide_delay_s` | `1.0` | So lange bleibt das Berührungs-Popup nach dem Loslassen stehen. |

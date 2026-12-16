@@ -3779,9 +3779,9 @@ class Shapes:
 
 
 class Overlay:
-    """Kleine Einblendung unten links über der Taskleiste – nur ohne angeschlossenen timeBuzzer
-    (config "overlay": false = aus). Zeigt Projekt, Vorgang und Laufzeit der Erfassung bzw.
-    „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
+    """Kleine Einblendung unten links über der Taskleiste (config "overlay": false = aus).
+    Ohne timeBuzzer immer sichtbar, mit timeBuzzer nur während einer Erfassung. Zeigt Projekt,
+    Vorgang und Laufzeit der Erfassung bzw. „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
     Bei laufender Erfassung schiebt sie sich nach overlay_collapse_s (5 s) auf den grünen Balken mit
     „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf, 5 s nach dem Verlassen wieder zu."""
     BG, LINE = "#ffffff", "#cfd5cf"
@@ -3829,7 +3829,15 @@ class Overlay:
         w.bind("<Leave>", self.leave)
         self.collapsed, self.running = False, None
         self.opened_at = time.monotonic()
+        self.hidden = False
         self.tick()
+
+    def refresh(self):
+        """Sofort neu zeichnen (z. B. direkt nach dem Start einer Erfassung)."""
+        if self.is_open():
+            if self.job is not None:
+                self.root.after_cancel(self.job)
+            self.tick()
 
     def hide(self):
         if self.job is not None:
@@ -3883,6 +3891,17 @@ class Overlay:
         st = load_json(STATE_FILE, {})
         hk = self.app.cfg.get("hotkey", "F10")
         running = bool(st.get("start"))
+        if self.app.pin and not running:         # mit timeBuzzer: nur während einer Erfassung
+            if not self.hidden:
+                self.win.withdraw()
+                self.hidden = True
+            self.running = running
+            self.job = self.root.after(1000, self.tick)
+            return
+        if self.hidden:
+            self.win.deiconify()
+            self.win.attributes("-topmost", True)
+            self.hidden, self.key = False, None
         if running != self.running:              # Zustand gewechselt -> erst einmal ausgeklappt zeigen
             self.running = running
             self.expand()
@@ -4193,7 +4212,7 @@ class App:
         """Taste nur ohne angeschlossenen timeBuzzer belegen (config "hotkey_with_hardware": true =
         immer). So ist z. B. F10 wieder frei, sobald der Knopf steckt.
         Ebenso die Einblendung unten links: nur ohne timeBuzzer (config "overlay")."""
-        if self.cfg.get("overlay", True) and not self.pin:
+        if self.cfg.get("overlay", True):        # sichtbar ohne timeBuzzer bzw. während einer Erfassung
             self.overlay.show()
         else:
             self.overlay.hide()
@@ -4486,9 +4505,7 @@ class App:
             save_json(LAST_FILE, last)
         self.led.set(*GREEN)
         log(f"▶ Gestartet: {sel.get('project', '')[:50]} / {sel.get('task', '')}")
-        secs = float(self.cfg.get("start_popup_s", 1.5))   # 0 = kein Popup beim Start
-        if secs > 0:
-            self.touch.open(auto_close_s=secs)
+        self.overlay.refresh()                   # Einblendung unten links sofort zeigen
 
     def stop(self):
         """Knopfdruck bei laufender Erfassung: immer erst fragen (fortsetzen / behalten / löschen).

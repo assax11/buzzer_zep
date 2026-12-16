@@ -7,7 +7,6 @@
   "wheel_invert": false,
   "picker_timeout_s": 30,
   "overview_timeout_s": 60,
-  "start_popup_s": 1.5,
   "touch_popup": true,
   "touch_active_low": true,
   "touch_hide_delay_s": 1.0,

@@ -32,7 +32,8 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Überlappung mit der letzten Buchung).
 - Ring: **grün blinken** im Beenden-Popup, **gelb pulsieren** im Leerlauf (nicht bis ganz aus abdunkeln),
   rot/blau-Blinken 1,5× so lang bei gleicher Geschwindigkeit (kein neuer Config-Parameter).
-- Popup beim Start der Erfassung (wie bei Berührung), schließt nach `start_popup_s` (1,5 s).
+- ~~Popup beim Start der Erfassung~~ entfernt; stattdessen Einblendung unten links (auch mit timeBuzzer,
+  dann nur während einer Erfassung).
   Berührungssensor (CC 81) funktioniert an Andrés Windows-PC nicht → `touch_popup` dort aus.
 - Bei ungültiger Zeiteingabe nur noch „Änderung verwerfen und fortsetzen“ anbieten.
 - Timeout im Dialog darf **nie** eine Buchung verlieren → zurück in „Erfassung läuft“.

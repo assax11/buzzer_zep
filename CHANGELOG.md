@@ -2,6 +2,12 @@
 
 ## Noch nicht veröffentlicht
 
+### Geändert: Einblendung auch mit timeBuzzer, kein Start-Popup mehr
+- Mit angeschlossenem timeBuzzer erscheint die Einblendung unten links, sobald eine Erfassung läuft,
+  und verschwindet nach dem Buchen/Löschen wieder (ohne timeBuzzer weiterhin immer sichtbar).
+- Das kurze Info-Popup nach dem Start einer Erfassung ist entfallen (Option `start_popup_s` entfernt).
+  Das Popup bei Berührung des Knopfs (`touch_popup`) bleibt.
+
 ### Neu: Einblendung ohne Hardware
 - Solange kein timeBuzzer angeschlossen ist: kleines, immer sichtbares Fenster unten links über der
   Taskleiste (Windows: Arbeitsbereich ohne Taskleiste, Mac: über dem Dock) mit Projekt, Vorgang und
