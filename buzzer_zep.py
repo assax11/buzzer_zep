@@ -3781,13 +3781,17 @@ class Shapes:
 class Overlay:
     """Kleine Einblendung unten links über der Taskleiste – nur ohne angeschlossenen timeBuzzer
     (config "overlay": false = aus). Zeigt Projekt, Vorgang und Laufzeit der Erfassung bzw.
-    „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht)."""
+    „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
+    Bei laufender Erfassung schiebt sie sich nach overlay_collapse_s (5 s) auf den grünen Balken mit
+    „>>“ zusammen; ein Klick darauf klappt sie wieder auf (danach erneut nach 5 s zu)."""
     BG, LINE = "#ffffff", "#cfd5cf"
 
     def __init__(self, root, app):
         self.root, self.app = root, app
         self.win = self.job = None
         self.key = None
+        self.collapsed, self.hover, self.running = False, False, None
+        self.opened_at = time.monotonic()
 
     def is_open(self):
         return self.win is not None and self.win.winfo_exists()
@@ -3808,17 +3812,23 @@ class Overlay:
         box.pack(padx=1, pady=1)
         self.stripe = tk.Frame(box, width=5, bg=Picker.ACCENT)
         self.stripe.pack(side="left", fill="y")
-        body = tk.Frame(box, bg=self.BG)
+        body = self.body = tk.Frame(box, bg=self.BG)
         body.pack(side="left", padx=(10, 12), pady=6)
+        self.arrow = tk.Label(box, text="»", font=(Picker.FONT[0], 16, "bold"), bg=self.BG,
+                              fg=Picker.ACCENT, padx=6)   # sichtbar nur im zusammengeschobenen Zustand
         self.l1 = tk.Label(body, font=(Picker.FONT[0], 11, "bold"), bg=self.BG, fg="#1b1b1b", anchor="w")
         self.l1.grid(row=0, column=0, sticky="w")
         self.l2 = tk.Label(body, font=(Picker.FONT[0], 10), bg=self.BG, fg="#5f6b5f", anchor="w")
         self.l2.grid(row=1, column=0, sticky="w")
         self.lt = tk.Label(body, font=(Picker.FONT[0], 17, "bold"), bg=self.BG, fg=Picker.ACCENT, anchor="e")
         self.lt.grid(row=0, column=1, rowspan=2, sticky="e", padx=(16, 0))
-        for wid in (w, box, body, self.l1, self.l2, self.lt, self.stripe):
+        for wid in (w, box, body, self.l1, self.l2, self.lt, self.stripe, self.arrow):
             wid.configure(cursor="hand2")
             wid.bind("<Button-1>", self.click)
+        w.bind("<Enter>", lambda ev: setattr(self, "hover", True))
+        w.bind("<Leave>", lambda ev: setattr(self, "hover", False))
+        self.collapsed, self.running = False, None
+        self.opened_at = time.monotonic()
         self.tick()
 
     def hide(self):
@@ -3830,7 +3840,27 @@ class Overlay:
         self.win, self.key = None, None
 
     def click(self, ev=None):
+        if self.collapsed:                       # zusammengeschoben: Klick klappt nur auf
+            self.expand()
+            return
         self.app.key_q.put("click")              # gleicher Weg wie die Taste (inkl. Doppeldruck)
+
+    def collapse(self):
+        if self.collapsed or not self.is_open():
+            return
+        self.collapsed = True
+        self.body.pack_forget()
+        self.arrow.pack(side="left", fill="y")
+        self.place()
+
+    def expand(self):
+        self.opened_at = time.monotonic()
+        if not self.collapsed or not self.is_open():
+            return
+        self.collapsed = False
+        self.arrow.pack_forget()
+        self.body.pack(side="left", padx=(10, 12), pady=6)
+        self.place()
 
     @staticmethod
     def short(text, n):
@@ -3842,6 +3872,14 @@ class Overlay:
             return
         st = load_json(STATE_FILE, {})
         hk = self.app.cfg.get("hotkey", "F10")
+        running = bool(st.get("start"))
+        if running != self.running:              # Zustand gewechselt -> erst einmal ausgeklappt zeigen
+            self.running = running
+            self.expand()
+        delay = float(self.app.cfg.get("overlay_collapse_s", 5))
+        if running and delay > 0 and not self.collapsed and not self.hover \
+                and time.monotonic() - self.opened_at >= delay:
+            self.collapse()
         if st.get("start"):
             sel = st.get("sel", {})
             code, desc = split_name(sel.get("project", ""))
