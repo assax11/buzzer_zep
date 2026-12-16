@@ -59,7 +59,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   nur fakturierbare Vorgänge zählen (Fakturierbarkeit wie in ZEP).
 - Taste statt Knopf: `hotkey` (Standard F10) global = Knopfdruck; Windows `RegisterHotKey` (ctypes,
   eigener Thread mit GetMessage-Schleife, Queue → `App.poll`), macOS Carbon `RegisterEventHotKey` per ctypes im Haupt-Thread,
-  Linux `pynput`. Fakturierbarkeit je Buchung: `fakt_code()`, `fakt_choice()` (Vorbelegung, fest?),
+  Linux `pynput`. Einblendung ohne Hardware: Klasse `Overlay` (overrideredirect, topmost, Position
+  über SPI_GETWORKAREA), ein-/ausgeblendet in `App.update_hotkey()`, Klick → `key_q` ("click").
+  Fakturierbarkeit je Buchung: `fakt_code()`, `fakt_choice()` (Vorbelegung, fest?),
   `row_billable()` (fest → ZEP, sonst CSV `billable`); `billable` ist in `ZEP_FIELDS`; Auswahl reist
   im Beenden-Popup als `sel["billable"]` mit; `ZEP_FILL_JS` setzt die Checkbox `fakturierbar`, wenn
   nicht gesperrt. Picker: mehrere Auswahlfelder nebeneinander, 6. Tupel-Element = Hinweis. Faktura-Bubble: `fakt_pill()`/`set_fakt_pill()`, `App.billable_of(tid, act)`,

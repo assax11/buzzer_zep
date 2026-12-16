@@ -2,6 +2,13 @@
 
 ## Noch nicht veröffentlicht
 
+### Neu: Einblendung ohne Hardware
+- Solange kein timeBuzzer angeschlossen ist: kleines, immer sichtbares Fenster unten links über der
+  Taskleiste (Windows: Arbeitsbereich ohne Taskleiste, Mac: über dem Dock) mit Projekt, Vorgang und
+  sekundengenauer Laufzeit; ohne Erfassung grau „Keine Erfassung · F10 oder Klick = starten“.
+- Klick = Knopfdruck (Doppelklick = Übersicht). Verschwindet, sobald der timeBuzzer steckt.
+  `"overlay": false` schaltet es ab.
+
 ### Neu: Fakturierbarkeit wählen und Stunden aufteilen
 - Beenden-Popup und Bearbeiten-Dialog: Auswahl „Fakturierbarkeit“ (fakturierbar / nicht fakturierbar)
   rechts neben dem Einsatzort, gleiche Darstellung. Vorbelegung aus ZEP; fest vorgegebene Werte

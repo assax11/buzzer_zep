@@ -20,6 +20,9 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   ihrer Lage auf der US-Tastatur, z. B. ist „z“ dort die Taste mit dem Y). Nur Linux braucht `pynput`. Ohne angelernten Knopf startet
   das Programm trotzdem, solange eine Taste gesetzt ist. Ist der timeBuzzer angeschlossen, gibt das
   Programm die Taste frei (Option `hotkey_with_hardware`).
+- **Einblendung ohne Hardware:** Ist kein timeBuzzer angeschlossen, zeigt eine kleine Einblendung
+  unten links über der Taskleiste Projekt, Vorgang und Laufzeit der laufenden Erfassung (sonst
+  „Keine Erfassung“). Klick = wie Knopfdruck. Abschaltbar mit `"overlay": false`.
 - **Fakturierbarkeit wählen:** Im Beenden-Popup und im Bearbeiten-Dialog steht rechts neben dem
   Einsatzort die Auswahl „fakturierbar / nicht fakturierbar“, vorbelegt wie in ZEP. Gibt ZEP sie
   für den Vorgang fest vor, ist nur dieser Wert zu sehen („fest in ZEP“). Die Wahl wird in der
@@ -124,6 +127,7 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | `midi_name` | `"timeBuzzer"` | Teil des MIDI-Gerätenamens, nach dem gesucht wird. |
 | `hotkey` | `"F10"` | Globale Taste, die wie ein Knopfdruck wirkt (einmal/doppelt). Auch mit Zusatztasten, z. B. `"ctrl+alt+z"`, `"F9"`; `""` = aus. Erlaubt: `ctrl`/`strg`, `alt`, `shift`, `win`/`cmd` + `F1`–`F24`, Buchstabe, Ziffer, `home`, `end`, `insert`, `pause` (nur Windows). |
 | `hotkey_with_hardware` | `false` | `false` = Taste nur belegen, solange kein timeBuzzer angeschlossen ist (sobald er steckt, ist z. B. F10 wieder für andere Programme frei; nach dem Abziehen wieder aktiv). `true` = Taste immer belegen. |
+| `overlay` | `true` | Ohne angeschlossenen timeBuzzer: kleine Einblendung unten links über der Taskleiste mit Projekt, Vorgang und Laufzeit (bzw. „Keine Erfassung“). Klick darauf = Knopfdruck, Doppelklick = Übersicht. `false` = aus. |
 | `bounce_s` | `0.08` | Entprellen: Drücke innerhalb dieser Sekunden zählen nur einmal. |
 | `double_press_s` | `0.4` | Zeitfenster für den Doppeldruck (= Übersicht öffnen). Größer = Doppeldruck leichter, Einzeldruck reagiert aber später. |
 

@@ -3778,6 +3778,111 @@ class Shapes:
         self.cv._shapes_img = img                 # Referenz halten, sonst verschwindet das Bild
 
 
+class Overlay:
+    """Kleine Einblendung unten links über der Taskleiste – nur ohne angeschlossenen timeBuzzer
+    (config "overlay": false = aus). Zeigt Projekt, Vorgang und Laufzeit der Erfassung bzw.
+    „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht)."""
+    BG, LINE = "#ffffff", "#cfd5cf"
+
+    def __init__(self, root, app):
+        self.root, self.app = root, app
+        self.win = self.job = None
+        self.key = None
+
+    def is_open(self):
+        return self.win is not None and self.win.winfo_exists()
+
+    def show(self):
+        if self.is_open():
+            return
+        import tkinter as tk
+        w = self.win = tk.Toplevel(self.root)
+        w.overrideredirect(True)                 # kein Rahmen, kein Taskleisten-Eintrag
+        w.attributes("-topmost", True)
+        try:
+            w.attributes("-alpha", 0.94)
+        except tk.TclError:
+            pass
+        w.configure(bg=self.LINE)
+        box = tk.Frame(w, bg=self.BG)
+        box.pack(padx=1, pady=1)
+        self.stripe = tk.Frame(box, width=5, bg=Picker.ACCENT)
+        self.stripe.pack(side="left", fill="y")
+        body = tk.Frame(box, bg=self.BG)
+        body.pack(side="left", padx=(10, 12), pady=6)
+        self.l1 = tk.Label(body, font=(Picker.FONT[0], 11, "bold"), bg=self.BG, fg="#1b1b1b", anchor="w")
+        self.l1.grid(row=0, column=0, sticky="w")
+        self.l2 = tk.Label(body, font=(Picker.FONT[0], 10), bg=self.BG, fg="#5f6b5f", anchor="w")
+        self.l2.grid(row=1, column=0, sticky="w")
+        self.lt = tk.Label(body, font=(Picker.FONT[0], 17, "bold"), bg=self.BG, fg=Picker.ACCENT, anchor="e")
+        self.lt.grid(row=0, column=1, rowspan=2, sticky="e", padx=(16, 0))
+        for wid in (w, box, body, self.l1, self.l2, self.lt, self.stripe):
+            wid.configure(cursor="hand2")
+            wid.bind("<Button-1>", self.click)
+        self.tick()
+
+    def hide(self):
+        if self.job is not None:
+            self.root.after_cancel(self.job)
+            self.job = None
+        if self.is_open():
+            self.win.destroy()
+        self.win, self.key = None, None
+
+    def click(self, ev=None):
+        self.app.key_q.put("click")              # gleicher Weg wie die Taste (inkl. Doppeldruck)
+
+    @staticmethod
+    def short(text, n):
+        return text if len(text) <= n else text[:n - 1] + "…"
+
+    def tick(self):
+        self.job = None
+        if not self.is_open():
+            return
+        st = load_json(STATE_FILE, {})
+        hk = self.app.cfg.get("hotkey", "F10")
+        if st.get("start"):
+            sel = st.get("sel", {})
+            code, desc = split_name(sel.get("project", ""))
+            self.l1.configure(text=self.short(f"{code} · {desc}" if code else desc or "–", 44))
+            self.l2.configure(text=self.short(sel.get("task", "–"), 50))
+            el = int((datetime.now() - datetime.fromisoformat(st["start"])).total_seconds())
+            self.lt.configure(text=f"{el // 3600}:{el % 3600 // 60:02d}:{el % 60:02d}", fg=Picker.ACCENT)
+            self.stripe.configure(bg=Picker.ACCENT)
+        else:
+            self.l1.configure(text="Keine Erfassung")
+            self.l2.configure(text=f"{hk} oder Klick = starten" if hk else "Klick = starten")
+            self.lt.configure(text="", fg="#8a948a")
+            self.stripe.configure(bg="#b8c0b8")
+        self.place()
+        self.job = self.root.after(1000, self.tick)
+
+    def place(self):
+        """Unten links in den freien Arbeitsbereich (über der Taskleiste bzw. dem Dock)."""
+        w = self.win
+        w.update_idletasks()
+        ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
+        left, bottom = 0, w.winfo_screenheight()
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                r = wintypes.RECT()
+                if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):   # SPI_GETWORKAREA
+                    left, bottom = r.left, r.bottom
+            except Exception:
+                bottom -= 48
+        elif sys.platform == "darwin":
+            bottom -= 80                         # Platz für das Dock
+        else:
+            bottom -= 48
+        key = (left, bottom, ww, wh)
+        if key != self.key:
+            self.key = key
+            w.geometry(f"+{left + 12}+{bottom - wh - 12}")
+
+
 # =========================================================================== Taste
 class HotKey(threading.Thread):
     """Globale Taste (config "hotkey", Standard F10) wirkt wie ein Druck auf den Drehknopf –
@@ -3995,6 +4100,7 @@ class App:
         self.picker = Picker(self.root)
         self.overview = Overview(self.root, self)
         self.touch = TouchInfo(self.root, self)
+        self.overlay = Overlay(self.root, self)
         self.near, self.touch_hide_job = None, None
         self.pending_press = None
         self.blink_job = None
@@ -4034,7 +4140,12 @@ class App:
 
     def update_hotkey(self):
         """Taste nur ohne angeschlossenen timeBuzzer belegen (config "hotkey_with_hardware": true =
-        immer). So ist z. B. F10 wieder frei, sobald der Knopf steckt."""
+        immer). So ist z. B. F10 wieder frei, sobald der Knopf steckt.
+        Ebenso die Einblendung unten links: nur ohne timeBuzzer (config "overlay")."""
+        if self.cfg.get("overlay", True) and not self.pin:
+            self.overlay.show()
+        else:
+            self.overlay.hide()
         if not self.hotkey:
             return
         if self.pin and not self.cfg.get("hotkey_with_hardware", False):
@@ -4054,8 +4165,8 @@ class App:
 
     def poll(self):
         while not self.key_q.empty():            # globale Taste = Knopfdruck
-            self.key_q.get_nowait()
-            if not (self.hotkey and self.hotkey.active):
+            src = self.key_q.get_nowait()
+            if src != "click" and not (self.hotkey and self.hotkey.active):
                 continue
             now = time.monotonic()
             if now - self.last_press >= self.cfg.get("bounce_s", 0.08):
