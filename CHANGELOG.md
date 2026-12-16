@@ -1,6 +1,6 @@
 # Changelog
 
-## Release 0.8 – noch nicht veröffentlicht
+## Release 0.71 – 16.12.2026
 
 Änderungen seit Release 0.7.
 
