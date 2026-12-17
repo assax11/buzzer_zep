@@ -1558,8 +1558,10 @@ def plan_zep(pending, all_bookings, arrange):
     arrange = Überschneidungen vermeiden (Dauer bleibt): Eine neue Buchung behält ihre Uhrzeit,
     solange sie sich mit nichts überschneidet, was danach in ZEP steht (erledigte/geänderte Buchungen
     des Tages und schon eingeplante neue). Sonst rückt sie in die nächstgelegene passende Lücke –
-    direkt vor oder hinter den Block, mit dem sie kollidiert (Start vor 06:00 -> 08:00).
-    Gibt (plan, fehler) zurück; plan-Einträge: op, bk, date, from, to (Minuten), ref."""
+    direkt vor oder hinter den Block, mit dem sie kollidiert (Start vor 06:00 -> 08:00). Ginge es
+    dahinter über Mitternacht, kommt die Lücke davor zum Zug.
+    Gibt (plan, fehler) zurück; plan-Einträge: op, bk, date, from, to (Minuten), ref und ggf.
+    error – solche Einträge werden nicht übertragen (die übrigen schon)."""
     order = {"delete": 0, "update": 1, "create": 2}
     by_day = {}
     for bk in pending:
@@ -1587,15 +1589,20 @@ def plan_zep(pending, all_bookings, arrange):
                                 s, moved = (b1 if later else b0 - dur), True
                     return s
                 after, before = slide(f, True), slide(f, False)
-                # nächstgelegene freie Lücke (bei Gleichstand später)
-                f = before if before >= 360 and f - before < after - f else after
+                ok_after, ok_before = after + dur <= 1440, before >= 360
+                # nächstgelegene freie Lücke (bei Gleichstand später); dahinter über Mitternacht -> davor
+                f = before if ok_before and (not ok_after or f - before < after - f) else after
                 t = f + dur
-                busy.append((f, t))
+                if t <= 1440:
+                    busy.append((f, t))
+            err = None
             if t > 1440:
-                errors.append(f"{d:%d.%m.} – ohne Überschneidung ginge es über Mitternacht hinaus.")
-            if bk["op"] != "delete" and (not raw.get("project_id") or not raw.get("project_task_id")):
-                errors.append(f"{d:%d.%m.} {bk['from']} – Projekt/Vorgang ohne ZEP-ID.")
-            plan.append({"op": bk["op"], "bk": bk, "date": d, "from": f, "to": t, "ref": bk["ref"]})
+                err = f"{d:%d.%m.} {bk['from']} – ohne Überschneidung ginge es über Mitternacht hinaus."
+            elif bk["op"] != "delete" and (not raw.get("project_id") or not raw.get("project_task_id")):
+                err = f"{d:%d.%m.} {bk['from']} – Projekt/Vorgang ohne ZEP-ID."
+            if err:
+                errors.append(err)
+            plan.append({"op": bk["op"], "bk": bk, "date": d, "from": f, "to": t, "ref": bk["ref"], "error": err})
     return plan, errors
 
 
@@ -2362,20 +2369,25 @@ class ZepDialog:
             d0, d1 = self.range()
             if d1 < d0:
                 raise ValueError
-            self.plan, errors = self.compute()
+            full, errors = self.compute()
+            self.plan = [x for x in full if not x.get("error")]          # wird übertragen
+            self.skipped = [x for x in full if x.get("error")]           # bleibt offen
         except ValueError:
-            self.plan, errors = [], []
+            self.plan, self.skipped, errors = [], [], []
             self.say("⚠  Datum als TT.MM.JJJJ eingeben (Von ≤ Bis).", "#c62828")
             self.enable(False)
             return
-        if not self.plan:
+        if not self.plan and not self.skipped:
             tk.Label(inner, text="In diesem Zeitraum steht nichts zum Übertragen an.", font=Picker.FONT,
                      fg="#8a948a", bg="#ffffff", padx=24, pady=24).pack()
             self.say("Projektliste und Restbudgets lassen sich trotzdem aus ZEP aktualisieren.", None)
             self.enable(True, refresh_only=True)
             return
-        r, day = 0, None
-        for i, it in enumerate(self.plan):
+        r, day, i = 0, None, -1
+        for it in full:
+            skip = bool(it.get("error"))
+            if not skip:
+                i += 1                           # Index in self.plan (für die Statusanzeige)
             if it["date"] != day:
                 day = it["date"]
                 hrs = sum((x["to"] - x["from"]) / 60 for x in self.plan
@@ -2390,6 +2402,8 @@ class ZepDialog:
             moved = op == "create" and (min_to_hm(it["from"]), min_to_hm(it["to"])) != (bk["from"], bk["to"])
             badge = {"create": ("＋ neu", Picker.ACCENT), "update": ("✎ ändern", "#1565c0"),
                      "delete": ("✕ löschen", "#c62828")}[op]
+            if skip:
+                badge = ("⚠ bleibt offen", "#c62828")
             if op == "delete":
                 _, rv, rb = parse_ref(it["ref"])
                 when = f"{rv}–{rb}"
@@ -2409,14 +2423,17 @@ class ZepDialog:
                     fg = badge[1]
                 elif c == 4 and not bk["note"]:
                     fg = "#8a5a00"
-                elif op == "delete" and c > 1:
+                elif (op == "delete" or skip) and c > 1:
                     fg = "#9aa39a"
                 lab = tk.Label(inner, text=v, font=Picker.FONT_SMALL, bg="#ffffff", anchor="w", fg=fg)
                 lab.grid(row=r, column=c, sticky="w" if c < 5 else "e", padx=(12 if c == 0 else 6, 12), pady=2)
                 labs.append(lab)
-            if moved:
+            if moved and not skip:
                 labs[2].configure(fg="#1565c0")
-            self.rows[i] = labs[0]
+            if skip:
+                labs[2].configure(text=f"{bk['from']}–{bk['to']}")
+            else:
+                self.rows[i] = labs[0]
             r += 1
         inner.columnconfigure(4, weight=1)
         n = {k: sum(1 for x in self.plan if x["op"] == k) for k in ("create", "update", "delete")}
@@ -2427,9 +2444,13 @@ class ZepDialog:
         if self.arrange and any(x["op"] == "create" and min_to_hm(x["from"]) != x["bk"]["from"]
                                 for x in self.plan):
             info += "  Blau = Uhrzeit wird wegen einer Überschneidung verschoben."
-        if errors:
+        if errors and not self.plan:
             self.say("⚠  " + "  ".join(sorted(set(errors))), "#c62828")
             self.enable(False)
+        elif errors:                             # Rest übertragen, Problemfälle bleiben offen
+            self.say(f"{info}\n⚠  {len(self.skipped)} bleibt offen: " + "  ".join(sorted(set(errors))) +
+                     "  Bitte in der Übersicht anpassen.", "#c62828")
+            self.enable(True)
         else:
             self.say(info, "#5f6b5f")
             self.enable(True)

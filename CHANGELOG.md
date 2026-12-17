@@ -1,5 +1,15 @@
 # Changelog
 
+## Noch nicht veröffentlicht
+
+### Behoben: ZEP-Übertrag blockiert durch eine einzelne Buchung
+- Ließ sich eine Buchung nicht überschneidungsfrei unterbringen (z. B. weil sie hinter einer anderen
+  über Mitternacht hinausginge), war der ganze Übertrag gesperrt. Jetzt bleibt nur diese Buchung
+  offen (rot „⚠ bleibt offen“ in der Vorschau), alle anderen werden übertragen.
+- „Überschneidungen vermeiden“: Ginge es hinter dem kollidierenden Block über Mitternacht, rückt die
+  Buchung in die Lücke davor (nicht vor 06:00). Beispiel: 15:00–17:00 und 16:30–24:00 →
+  „16:30–24:00“ wird 07:30–15:00.
+
 ## Release 0.71 – 16.12.2026
 
 Änderungen seit Release 0.7.
