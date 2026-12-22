@@ -1170,6 +1170,86 @@ def day_timeline(parent, bookings, color_for, running=None, bg="#f6f7f6", day=No
     return cv
 
 
+def month_bars(parent, month, bookings, billable, target=8.0, bg="#f6f7f6", on_click=None):
+    """Monatsübersicht: je Tag ein gestapelter Balken – fakturierbar (grün) unten, nicht
+    fakturierbar (gelb) darüber – mit Soll-Linie (8 h). Samstag/Sonntag ohne Buchungen grau in
+    Soll-Höhe. Maus über einem Tag: Tooltip; Klick: on_click(datum) (zur Tagesansicht)."""
+    import calendar
+    import tkinter as tk
+    GREEN, YELLOW, WEEKEND, TRACK = "#2e7d32", "#f4c430", "#d6dbd6", "#e9ece9"
+    days = calendar.monthrange(month.year, month.month)[1]
+    fak, non = [0.0] * (days + 1), [0.0] * (days + 1)
+    for bk in bookings:
+        if bk["op"] == "delete" or (bk["date"].year, bk["date"].month) != (month.year, month.month):
+            continue
+        (fak if billable(bk) else non)[bk["date"].day] += bk["hours"]
+    top_h = max([target * 1.25] + [fak[d] + non[d] for d in range(1, days + 1)])
+    top_h = math.ceil(top_h / 2) * 2                     # Achse auf gerade Stunden
+    today = datetime.now().date()
+    cv = tk.Canvas(parent, height=200, bg=bg, highlightthickness=0)
+    tip = Tooltip(cv)
+
+    def tip_text(d):
+        dt = month.replace(day=d)
+        f, n = fak[d], non[d]
+        if f + n == 0:
+            return f"{WEEKDAYS[dt.weekday()]} {dt:%d.%m.}:  keine Buchungen" + \
+                ("  (Wochenende)" if dt.weekday() >= 5 else "")
+        diff = f - target
+        state = "Soll erreicht" + (f", +{fmt_h(diff)}" if diff > 0.004 else "") if diff >= -0.004 \
+            else f"{fmt_h(-diff)} unter Soll"
+        return (f"{WEEKDAYS[dt.weekday()]} {dt:%d.%m.}\nfakturierbar {fmt_h(f)}   ·   nicht fakturierbar "
+                f"{fmt_h(n)}\ngesamt {fmt_h(f + n)}   ·   Faktura: {state}")
+
+    def draw(ev=None):
+        cv.delete("all")
+        W = max(400, cv.winfo_width())
+        left, right, top, bottom = 34, W - 8, 16, 200 - 28
+        Y = lambda h: bottom - (bottom - top) * h / top_h
+        for h in range(0, int(top_h) + 1, 2):            # Hilfslinien alle 2 h
+            cv.create_line(left, Y(h), right, Y(h), fill="#e3e7e3")
+            cv.create_text(left - 6, Y(h), text=f"{h}", anchor="e", fill="#8a948a", font=Picker.FONT_SMALL)
+        slot = (right - left) / days
+        bw = max(4, slot * 0.68)
+        for d in range(1, days + 1):
+            dt = month.replace(day=d)
+            cx = left + slot * (d - 0.5)
+            a, b = cx - bw / 2, cx + bw / 2
+            tag = f"d{d}"
+            f, n = fak[d], non[d]
+            weekend = dt.weekday() >= 5
+            if f + n == 0:
+                fill = WEEKEND if weekend else (TRACK if dt <= today else "")
+                if fill:
+                    cv.create_rectangle(a, Y(target if weekend else 0.15), b, Y(0), fill=fill,
+                                        outline="", tags=(tag,))
+                else:                                    # Zukunft: nur dünner Umriss
+                    cv.create_rectangle(a, Y(target), b, Y(0), outline="#e3e7e3", tags=(tag,))
+            else:
+                if f:
+                    cv.create_rectangle(a, Y(f), b, Y(0), fill=GREEN, outline="", tags=(tag,))
+                if n:
+                    cv.create_rectangle(a, Y(f + n), b, Y(f), fill=YELLOW, outline="", tags=(tag,))
+            cv.create_text(cx, bottom + 12, text=str(d), tags=(tag,),
+                           fill="#b0b8b0" if weekend else "#1b1b1b" if dt == today else "#5f6b5f",
+                           font=(Picker.FONT[0], 10, "bold" if dt == today else "normal"))
+            # unsichtbare Fläche über die ganze Spalte für Tooltip/Klick
+            cv.create_rectangle(cx - slot / 2, top, cx + slot / 2, bottom + 22, fill="", outline="",
+                                tags=(tag,))
+            cv.tag_bind(tag, "<Enter>", lambda ev, d=d: (cv.configure(cursor="hand2" if on_click else ""),
+                                                         tip.show(ev, tip_text(d))))
+            cv.tag_bind(tag, "<Motion>", tip.move)
+            cv.tag_bind(tag, "<Leave>", lambda ev: (cv.configure(cursor=""), tip.hide()))
+            if on_click:
+                cv.tag_bind(tag, "<Button-1>", lambda ev, d=d: (tip.hide(), on_click(month.replace(day=d))))
+        # Soll-Linie
+        cv.create_line(left, Y(target), right, Y(target), fill="#c62828", width=2, dash=(6, 4))
+        cv.create_text(right, Y(target) - 8, text=f"Soll {fmt_h(target)}", anchor="e", fill="#c62828",
+                       font=(Picker.FONT[0], 10, "bold"))
+    cv.bind("<Configure>", draw)
+    return cv
+
+
 def split_name(name):
     """'DE100283 (DE_FACTUR - ...)'  ->  ('DE100283', 'DE_FACTUR - ...')"""
     if " (" in name and name.endswith(")"):
@@ -3197,6 +3277,11 @@ class Overview:
         self.win = self.body = None
 
     # ---------- Darstellung
+    def open_day(self, d):
+        """Klick auf einen Tagesbalken: zur Tagesansicht dieses Tages."""
+        self.day, self.month = d, d.replace(day=1)
+        self.set_view("day")
+
     def set_view(self, view):
         import tkinter as tk
         self.view = view
@@ -3296,8 +3381,26 @@ class Overview:
         fcv.pack(pady=(26, 0))
         self.draw_fakt(fcv, billed, target, total - billed, unknown=not idx)
 
-        scroll = ScrollFrame(main)
-        scroll.outer.pack(side="left", fill="both", expand=True, anchor="n")
+        rcol = tk.Frame(main, bg=self.BG)        # rechts: Tabelle (+ im Monat die Tagesbalken darunter)
+        rcol.pack(side="left", fill="both", expand=True, anchor="n")
+        if view == "month":                  # Tagesbalken: Faktura je Tag gegen das Tages-Soll
+            fidx_m = fakt_index(self.app.data)
+            box = tk.Frame(rcol, bg=self.BG)
+            box.pack(side="bottom", fill="x", pady=(14, 0))
+            head = tk.Frame(box, bg=self.BG)
+            head.pack(fill="x")
+            tk.Label(head, text="Faktura je Tag", font=("Helvetica", 13, "bold"), fg="#1b1b1b",
+                     bg=self.BG).pack(side="left")
+            for color, text in (("#2e7d32", "fakturierbar"), ("#f4c430", "nicht fakturierbar"),
+                                ("#d6dbd6", "Wochenende")):
+                tk.Frame(head, width=12, height=12, bg=color).pack(side="left", padx=(16, 5))
+                tk.Label(head, text=text, font=Picker.FONT_SMALL, fg="#5f6b5f", bg=self.BG).pack(side="left")
+            month_bars(box, m, rows, lambda bk: row_billable(fidx_m, bk["raw"]),
+                       float(self.app.cfg.get("faktura_day_h", 8)), bg=self.BG,
+                       on_click=self.open_day).pack(fill="x", pady=(4, 0))
+
+        scroll = ScrollFrame(rcol)
+        scroll.outer.pack(side="top", fill="both", expand=True, anchor="n")
         self.table_scroll, self.day_rows, self.sel_row = scroll, {}, None
         attach_scroll(self.win, scroll.yscroll, scroll.xscroll, wheel_factor=3)
         right = scroll.inner

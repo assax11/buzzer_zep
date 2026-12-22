@@ -2,6 +2,13 @@
 
 ## Noch nicht veröffentlicht
 
+### Neu: Faktura je Tag in der Monatsübersicht
+- Balkengrafik unter der Projekttabelle: je Tag ein gestapelter Balken – fakturierbar (grün) unten,
+  nicht fakturierbar (gelb) darüber – und eine rote Soll-Linie bei 8 h (`faktura_day_h`).
+- Samstag/Sonntag ohne Buchungen grau in Soll-Höhe; mit Buchungen normal als Balken.
+- Maus über einem Tag: fakturierbar / nicht fakturierbar / gesamt und ob das Soll erreicht ist.
+  Klick auf einen Tag öffnet dessen Tagesansicht.
+
 ### Behoben: Übertrag bricht bei abgelehnter Buchung ab
 - Lehnt ZEP eine Buchung ab (z. B. Budget überschritten / Überbuchung verhindert), bleibt nur diese
   offen; der Übertrag macht mit den nächsten Buchungen und Tagen weiter. Am Ende stehen die nicht

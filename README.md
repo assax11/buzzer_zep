@@ -29,6 +29,10 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   Einsatzort die Auswahl „fakturierbar / nicht fakturierbar“, vorbelegt wie in ZEP. Gibt ZEP sie
   für den Vorgang fest vor, ist nur dieser Wert zu sehen („fest in ZEP“). Die Wahl wird in der
   Spalte `billable` gespeichert und beim Übertragen in ZEP gesetzt.
+- **Faktura je Tag (Monatsansicht):** Balkengrafik unter der Projekttabelle – je Tag ein gestapelter
+  Balken (fakturierbar grün, nicht fakturierbar gelb) mit roter Soll-Linie (`faktura_day_h`, 8 h).
+  Wochenenden ohne Buchungen grau in Soll-Höhe. Maus über einem Tag zeigt die Zahlen, Klick öffnet
+  die Tagesansicht.
 - **Stunden aufgeteilt:** Tages- und Monatsübersicht zeigen je Buchung, Projekt und in der Summe
   die Spalten „Fakt.“, „Nicht fakt.“ und „Gesamt“.
 - **Faktura-Bubble:** Überall, wo ein Vorgang steht, zeigt eine kleine Marke, ob er laut ZEP
