@@ -172,6 +172,9 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Nach jedem Schreiben Größe prüfen (`device_list_dir`). Offener Vorschlag: Programm in lokalen Ordner
   (z. B. `C:\Users\StrafehlAndré\buzzer_zep`) verlegen, Daten in OneDrive lassen (`data_dir` in config).
 
+- ZEP-Übertrag: Fehler einer Buchung -> `("fail", i, grund)`, Worker macht weiter; Abbruch nur nach
+  3 technischen Fehlern in Folge (Timeout/Exception). Dialog sammelt `self.failed`.
+
 ## 5. Tests (in der Cloud-Sitzung)
 
 - `/usr/bin/python3.12` mit tkinter, mido, PIL, pyflakes, playwright unter `xvfb-run`.

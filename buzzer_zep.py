@@ -2043,20 +2043,33 @@ class ZepWorker(threading.Thread):
                 if time.monotonic() > deadline:
                     return self.q.put(("fatal", "ZEP nicht erreichbar oder Anmeldung nicht abgeschlossen."))
         self.form = page.locator('form[name="PopupProjektzeitFormMgr"]')
+        tech = 0                                 # technische Fehler in Folge (ZEP hängt?)
         for i, e in enumerate(self.entries):
             if self.stop.is_set():
                 return self.q.put(("done", "gestoppt"))
             self.q.put(("busy", i))
+            technical = False
             try:
                 err = {"create": self.create, "update": self.update, "delete": self.delete}[e["op"]](e)
             except self.PWTimeout:
-                err = "ZEP hat nicht rechtzeitig reagiert."
+                err, technical = "ZEP hat nicht rechtzeitig reagiert.", True
             except Exception as ex:              # z. B. Skriptfehler im ZEP-Formular
-                err = f"Unerwarteter Fehler: {str(ex).splitlines()[0][:200]}"
+                err, technical = f"Unerwarteter Fehler: {str(ex).splitlines()[0][:200]}", True
             if err:
-                self.cancel()
-                self.refresh_data()
-                return self.q.put(("fail", i, err))
+                # Diese Buchung bleibt offen (z. B. Budget überschritten) – weiter mit der nächsten
+                try:
+                    self.cancel()
+                except Exception:
+                    pass
+                self.q.put(("fail", i, err))
+                tech = tech + 1 if technical else 0
+                if tech >= 3:                    # ZEP reagiert gar nicht mehr -> nicht weiter probieren
+                    self.refresh_data()
+                    return self.q.put(("fatal", "Abgebrochen: ZEP hat dreimal in Folge nicht reagiert. "
+                                                "Die übrigen Buchungen bleiben offen."))
+                page.wait_for_timeout(700)
+                continue
+            tech = 0
             self.q.put(("ok", i))
             page.wait_for_timeout(700)
         self.refresh_data()
@@ -2582,7 +2595,7 @@ class ZepDialog:
             return
         self.running = True
         self.stop_evt.clear()
-        self.done_n, self.data_note = 0, ""
+        self.done_n, self.data_note, self.failed = 0, "", []
         only = self.refresh_only
         self.enable(False, refresh_only=only)
         self.b_close.configure(text="  ■  Stoppen  ")
@@ -2618,28 +2631,37 @@ class ZepDialog:
                         return
                     self.done_n += 1
                     self.mark_row(m[1], True)
-                elif kind == "fail":
+                elif kind == "fail":             # bleibt offen, der Übertrag läuft weiter
                     self.mark_row(m[1], False)
                     it = self.plan[m[1]]
-                    self.finish(f"⚠  Abgebrochen bei {it['date']:%d.%m.} {min_to_hm(it['from'])}: {m[2]}  "
-                                f"({self.done_n} von {len(self.plan)} erledigt)", "#c62828")
-                    return
+                    self.failed.append(f"{it['date']:%d.%m.} {min_to_hm(it['from'])} "
+                                       f"{split_name(it['bk']['project'])[0]}: {m[2]}")
+                    log(f"⚠ ZEP: {self.failed[-1]} – bleibt offen")
                 elif kind == "data":
                     self.say("Projekte und Budgets werden übernommen …", "#1565c0")
                     self.data_note = self.apply_data(m[1], m[2])
                 elif kind == "fatal":
-                    self.finish("⚠  " + m[1], "#c62828")
+                    self.finish("⚠  " + m[1] + self.fail_text(), "#c62828")
                     return
                 elif kind == "done":
                     word = "Fertig" if m[1] == "fertig" else "Gestoppt"
                     text = (f"✓  {word}." if self.refresh_only else
                             f"✓  {word}: {self.done_n} von {len(self.plan)} Aufträgen in ZEP erledigt.")
-                    self.finish(text, Picker.ACCENT if m[1] == "fertig" else "#8a5a00")
+                    if self.failed:
+                        text = text.replace("✓", "⚠", 1) + self.fail_text()
+                    self.finish(text, "#c62828" if self.failed else
+                                Picker.ACCENT if m[1] == "fertig" else "#8a5a00")
                     return
         except queue.Empty:
             pass
         self.ov.touch()
         self.root.after(200, self.poll)
+
+    def fail_text(self):
+        if not getattr(self, "failed", None):
+            return ""
+        more = f"  (+{len(self.failed) - 3} weitere, siehe buzzer.log)" if len(self.failed) > 3 else ""
+        return (f"\n{len(self.failed)} nicht gebucht, bleiben offen: " + "  ·  ".join(self.failed[:3]) + more)
 
     def finish(self, text, color):
         self.running = False

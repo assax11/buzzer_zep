@@ -2,6 +2,12 @@
 
 ## Noch nicht veröffentlicht
 
+### Behoben: Übertrag bricht bei abgelehnter Buchung ab
+- Lehnt ZEP eine Buchung ab (z. B. Budget überschritten / Überbuchung verhindert), bleibt nur diese
+  offen; der Übertrag macht mit den nächsten Buchungen und Tagen weiter. Am Ende stehen die nicht
+  gebuchten Einträge mit dem Grund von ZEP im Dialog (alle im `buzzer.log`).
+- Nur wenn ZEP dreimal hintereinander gar nicht reagiert (technischer Fehler), wird abgebrochen.
+
 ### Behoben: ZEP-Übertrag blockiert durch eine einzelne Buchung
 - Ließ sich eine Buchung nicht überschneidungsfrei unterbringen (z. B. weil sie hinter einer anderen
   über Mitternacht hinausginge), war der ganze Übertrag gesperrt. Jetzt bleibt nur diese Buchung
