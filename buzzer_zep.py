@@ -4871,7 +4871,8 @@ class App:
         last = load_json(LAST_FILE, {})
         pid = preselect_id or last.get("project_id")
         items = self.project_items()
-        pre = next((i for i, (_, p, on) in enumerate(items) if p and on and p["id"] == pid), 1)
+        first = next((i for i, (_, p, on) in enumerate(items) if p and on), 0)   # erstes eingeblendetes
+        pre = next((i for i, (_, p, on) in enumerate(items) if p and on and p["id"] == pid), first)
         self.wheel_acc = 0
         self.led.set(*YELLOW)
         budgets, _ = task_budgets()
@@ -4901,8 +4902,9 @@ class App:
             return self.start(self.selection(p, tasks[0]))
         last = load_json(LAST_FILE, {})
         items = self.task_items(p)
-        pre = next((i for i, (_, t, on) in enumerate(items)
-                    if isinstance(t, dict) and on and t["id"] == last.get("task_id")), 1)
+        first = next((i for i, (_, t, on) in enumerate(items) if isinstance(t, dict) and on), 0)
+        pre = next((i for i, (_, t, on) in enumerate(items)          # sonst erster eingeblendeter Vorgang
+                    if isinstance(t, dict) and on and t["id"] == last.get("task_id")), first)
         code, desc = split_name(p.get("label") or p["name"])
         self.wheel_acc = 0
         self.led.set(*YELLOW)                    # das Ruhe-Pulsieren kann kurz dazwischengekommen sein

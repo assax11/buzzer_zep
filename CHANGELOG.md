@@ -2,6 +2,11 @@
 
 ## Noch nicht veröffentlicht
 
+### Auswahl
+- Vorgangsauswahl: Ist der zuletzt gebuchte Vorgang nicht in diesem Projekt, steht die Auswahl auf dem
+  ersten eingeblendeten Vorgang (bisher landete sie auf „zurück", wenn der erste Vorgang ausgeblendet
+  war). Gleiches für die Projektauswahl.
+
 ### Einblendung unten links
 - Ist der Drehknopf mit Display angeschlossen, bleibt die Einblendung aus (der Knopf zeigt dasselbe).
 - **Verschieben mit der rechten Maustaste** (gedrückt halten und ziehen). Die Position wird gemerkt
