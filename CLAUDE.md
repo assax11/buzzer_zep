@@ -7,7 +7,7 @@
   (André möchte das nicht selbst anstoßen müssen). Kurze deutsche Commit-Nachricht.
 - Ist Andrés Windows-Rechner mit der Sitzung verbunden: geänderte Programmdateien zusätzlich
   in seinen Arbeitsordner `C:\Users\StrafehlAndré\OneDrive - Natuvion GmbH\Projekte\Zeiterfassung`
-  schreiben (nur `buzzer_zep.py` und die Start-/Stopp-Skripte, nie seine Daten-Dateien).
+  schreiben (nur `buzzer_zep.py`, `knopf.py` und die Start-/Stopp-Skripte, nie seine Daten-Dateien).
   Danach Hinweis: Skript mit `buzzer_stop.vbs` beenden und mit `buzzer_start.vbs` neu starten.
 - Vor dem Push mit `git pull --ff-only` auf den neuesten Stand bringen; Änderungen,
   die André selbst gemacht hat, nie überschreiben.
