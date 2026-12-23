@@ -3933,7 +3933,9 @@ class Shapes:
 
 class Overlay:
     """Kleine Einblendung unten links über der Taskleiste (config "overlay": false = aus).
-    Ohne timeBuzzer immer sichtbar, mit timeBuzzer nur während einer Erfassung. Zeigt Projekt,
+    Ohne Hardware immer sichtbar, mit timeBuzzer nur während einer Erfassung, mit dem Drehknopf mit
+    Display nie (der zeigt dasselbe). Rechte Maustaste: verschieben (gemerkt), doppelt: Standardplatz.
+    Zeigt Projekt,
     Vorgang und Laufzeit der Erfassung bzw. „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
     Bei laufender Erfassung schiebt sie sich nach overlay_collapse_s (5 s) auf den grünen Balken mit
     „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf und schon overlay_hover_close_s (1 s)
@@ -3977,9 +3979,16 @@ class Overlay:
         self.l2.grid(row=1, column=0, sticky="w")
         self.lt = tk.Label(body, font=(Picker.FONT[0], 17, "bold"), bg=self.BG, fg=Picker.ACCENT, anchor="e")
         self.lt.grid(row=0, column=1, rowspan=2, sticky="e", padx=(16, 0))
+        # rechte Maustaste: verschieben (Tk auf dem Mac meldet sie als Taste 2); doppelt = Standardplatz
+        right = (2, 3) if sys.platform == "darwin" else (3,)
         for wid in (w, box, body, self.l1, self.l2, self.lt, self.stripe, self.arrow):
             wid.configure(cursor="hand2")
             wid.bind("<Button-1>", self.click)
+            for n in right:
+                wid.bind(f"<ButtonPress-{n}>", self.drag_start)
+                wid.bind(f"<B{n}-Motion>", self.drag_move)
+                wid.bind(f"<ButtonRelease-{n}>", self.drag_end)
+                wid.bind(f"<Double-Button-{n}>", self.drag_reset)
         w.bind("<Enter>", self.enter)
         w.bind("<Leave>", self.leave)
         self.collapsed, self.running = False, None
@@ -4001,6 +4010,56 @@ class Overlay:
         if self.is_open():
             self.win.destroy()
         self.win, self.key = None, None
+
+    # ---------- Verschieben mit der rechten Maustaste (Position wird gemerkt)
+    def drag_start(self, ev):
+        self.drag = (ev.x_root - self.win.winfo_x(), ev.y_root - self.win.winfo_y())
+        self.win.configure(cursor="fleur")
+
+    def drag_move(self, ev):
+        if not getattr(self, "drag", None):
+            return
+        dx, dy = self.drag
+        self.win.geometry(f"+{ev.x_root - dx}+{ev.y_root - dy}")
+
+    def drag_end(self, ev):
+        if not getattr(self, "drag", None):
+            return
+        self.drag = None
+        self.win.configure(cursor="hand2")
+        w = self.win
+        w.update_idletasks()
+        # gemerkt wird die linke untere Ecke: von dort wächst die Anzeige beim Auf-/Zuklappen
+        pos = [w.winfo_x(), w.winfo_y() + w.winfo_height()]
+        try:
+            last = load_json(LAST_FILE, {})
+            last["overlay_pos"] = pos
+            save_json(LAST_FILE, last)
+        except Exception:
+            pass
+        self.key = None
+        self.place()
+
+    def drag_reset(self, ev=None):
+        """Doppelklick rechts: zurück an den Standardplatz unten links."""
+        self.drag = None
+        try:
+            last = load_json(LAST_FILE, {})
+            last.pop("overlay_pos", None)
+            save_json(LAST_FILE, last)
+        except Exception:
+            pass
+        self.key = None
+        self.place()
+
+    def saved_pos(self):
+        """Gemerkte Position (links, unten) – nur wenn sie noch auf einem Bildschirm liegt."""
+        pos = load_json(LAST_FILE, {}).get("overlay_pos")
+        if not (isinstance(pos, list) and len(pos) == 2):
+            return None
+        x0, y0, x1, y1 = virtual_screen(self.win)
+        x, b = pos
+        return (x, b) if x0 - 20 <= x <= x1 - 60 and y0 + 30 <= b <= y1 + 20 else None
 
     def click(self, ev=None):
         if self.collapsed:                       # zusammengeschoben: Klick klappt nur auf
@@ -4060,7 +4119,8 @@ class Overlay:
         st = load_json(STATE_FILE, {})
         hk = self.app.cfg.get("hotkey", "F10")
         running = bool(st.get("start"))
-        if self.app.pin and not running:         # mit timeBuzzer: nur während einer Erfassung
+        knob = self.app.knob is not None and self.app.pin is self.app.knob
+        if knob or (self.app.pin and not running):   # Drehknopf mit Display: nie; timeBuzzer: nur bei Erfassung
             if not self.hidden:
                 self.win.withdraw()
                 self.hidden = True
@@ -4096,8 +4156,11 @@ class Overlay:
         self.job = self.root.after(1000, self.tick)
 
     def place(self):
-        """Unten links in den freien Arbeitsbereich (über der Taskleiste bzw. dem Dock)."""
+        """Unten links in den freien Arbeitsbereich (über der Taskleiste bzw. dem Dock) – oder an die
+        mit der rechten Maustaste gewählte Stelle."""
         w = self.win
+        if getattr(self, "drag", None):          # während des Verschiebens nicht dazwischenfunken
+            return
         w.update_idletasks()
         ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
         if self.collapsed and getattr(self, "fixed_h", 0) > wh:
@@ -4116,11 +4179,15 @@ class Overlay:
             bottom -= 80                         # Platz für das Dock
         else:
             bottom -= 48
-        key = (left, bottom, ww, wh, self.collapsed)
+        x, y = left + 12, bottom - wh - 12
+        pos = self.saved_pos()
+        if pos:
+            x, y = pos[0], pos[1] - wh
+        key = (x, y, ww, wh, self.collapsed)
         if key != self.key:
             self.key = key
             size = f"{ww}x{wh}" if self.collapsed else ""
-            w.geometry(f"{size}+{left + 12}+{bottom - wh - 12}")
+            w.geometry(f"{size}+{x}+{y}")
 
 
 # =========================================================================== Taste

@@ -1,5 +1,13 @@
 # Changelog
 
+## Noch nicht veröffentlicht
+
+### Einblendung unten links
+- Ist der Drehknopf mit Display angeschlossen, bleibt die Einblendung aus (der Knopf zeigt dasselbe).
+- **Verschieben mit der rechten Maustaste** (gedrückt halten und ziehen). Die Position wird gemerkt
+  (`last.json`, linke untere Ecke) und beim nächsten Mal wieder verwendet; liegt sie nicht mehr auf
+  einem Bildschirm, gilt wieder der Standardplatz. **Doppelklick rechts** = zurück nach unten links.
+
 ## Release 0.8 – 23.12.2026
 
 Änderungen seit Release 0.71.
