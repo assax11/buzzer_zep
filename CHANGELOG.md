@@ -7,6 +7,11 @@
 - **Verschieben mit der rechten Maustaste** (gedrückt halten und ziehen). Die Position wird gemerkt
   (`last.json`, linke untere Ecke) und beim nächsten Mal wieder verwendet; liegt sie nicht mehr auf
   einem Bildschirm, gilt wieder der Standardplatz. **Doppelklick rechts** = zurück nach unten links.
+- **Einrasten am Bildschirmrand:** Nahe am Rand (oder darüber hinaus gezogen) legt sie sich direkt an
+  den Rand (des Bildschirms, auf dem sie liegt; ohne Taskleiste) und klappt vom Rand weg auf:
+  links → nach rechts, rechts → nach links, oben → nach unten, unten → nach oben. Der grüne Balken
+  liegt immer am Rand (senkrecht bzw. waagerecht), der Doppelpfeil zeigt in die Aufklapp-Richtung.
+  In einer Ecke rastet sie an beiden Rändern ein.
 
 ## Release 0.8 – 23.12.2026
 
