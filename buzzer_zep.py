@@ -3932,15 +3932,17 @@ class Shapes:
 
 
 class Overlay:
-    """Kleine Einblendung unten links über der Taskleiste (config "overlay": false = aus).
+    """Kleine Einblendung (config "overlay": false = aus), Standard unten links über der Taskleiste.
     Ohne Hardware immer sichtbar, mit timeBuzzer nur während einer Erfassung, mit dem Drehknopf mit
-    Display nie (der zeigt dasselbe). Rechte Maustaste: verschieben (gemerkt), doppelt: Standardplatz.
-    Zeigt Projekt,
-    Vorgang und Laufzeit der Erfassung bzw. „Keine Erfassung“. Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
+    Display nie (der zeigt dasselbe). Zeigt Projekt, Vorgang und Laufzeit bzw. „Keine Erfassung“.
+    Klick = wie ein Druck auf den Knopf (Doppelklick = Übersicht).
     Bei laufender Erfassung schiebt sie sich nach overlay_collapse_s (5 s) auf den grünen Balken mit
-    „»“ zusammen (gleiche Höhe); Maus darüber klappt sie auf und schon overlay_hover_close_s (1 s)
-    nach dem Verlassen wieder zu."""
+    Doppelpfeil zusammen; Maus darüber klappt sie auf, overlay_hover_close_s (1 s) danach wieder zu.
+    Rechte Maustaste ziehen: verschieben (gemerkt in last.json), doppelt: Standardplatz. Nahe am
+    Bildschirmrand rastet sie ein und klappt vom Rand weg auf: links -> nach rechts, rechts -> nach
+    links, oben -> nach unten, unten -> nach oben; Balken und Pfeile drehen sich mit."""
     BG, LINE = "#ffffff", "#cfd5cf"
+    SNAP = 28                                    # so nah am Rand (px) rastet sie ein
 
     def __init__(self, root, app):
         self.root, self.app = root, app
@@ -3949,6 +3951,7 @@ class Overlay:
         self.collapsed, self.hover, self.running = False, False, None
         self.opened_at = time.monotonic()
         self.hover_opened, self.close_job = False, None
+        self.drag, self.orient, self.color = None, None, Picker.ACCENT
 
     def is_open(self):
         return self.win is not None and self.win.winfo_exists()
@@ -3965,14 +3968,13 @@ class Overlay:
         except tk.TclError:
             pass
         w.configure(bg=self.LINE)
-        box = tk.Frame(w, bg=self.BG)
+        box = self.box = tk.Frame(w, bg=self.BG)
         box.pack(padx=1, pady=1, fill="both", expand=True)
-        self.stripe = tk.Frame(box, width=5, bg=Picker.ACCENT)
-        self.stripe.pack(side="left", fill="y")
+        self.stripe = tk.Frame(box, width=5, height=5, bg=Picker.ACCENT)
         body = self.body = tk.Frame(box, bg=self.BG)
-        body.pack(side="left", padx=(10, 12), pady=6)
-        self.arrow = tk.Label(box, text="»", font=(Picker.FONT[0], 16, "bold"), bg=self.BG,
-                              fg=Picker.ACCENT, padx=6)   # sichtbar nur im zusammengeschobenen Zustand
+        # Doppelpfeil als kleine Zeichnung: lässt sich in jede Richtung drehen, unabhängig von der Schrift
+        self.arrow = tk.Canvas(box, width=24, height=20, bg=self.BG, highlightthickness=0)
+        self.arrow.bind("<Configure>", lambda ev: self.draw_arrow())
         self.l1 = tk.Label(body, font=(Picker.FONT[0], 11, "bold"), bg=self.BG, fg="#1b1b1b", anchor="w")
         self.l1.grid(row=0, column=0, sticky="w")
         self.l2 = tk.Label(body, font=(Picker.FONT[0], 10), bg=self.BG, fg="#5f6b5f", anchor="w")
@@ -3991,10 +3993,55 @@ class Overlay:
                 wid.bind(f"<Double-Button-{n}>", self.drag_reset)
         w.bind("<Enter>", self.enter)
         w.bind("<Leave>", self.leave)
-        self.collapsed, self.running = False, None
+        self.collapsed, self.running, self.orient = False, None, None
         self.opened_at = time.monotonic()
         self.hidden = False
+        self.layout()
         self.tick()
+
+    # ---------- Ausrichtung je nach Rand
+    def edge(self):
+        pos = self.saved_pos()
+        return pos["edge"] if pos else "left"
+
+    def layout(self):
+        """Balken, Inhalt und Pfeil passend zum Rand anordnen (Balken liegt immer am Rand)."""
+        e = self.edge()
+        orient = "right" if e == "right" else "top" if e == "top" else "bottom" if e == "bottom" else "left"
+        key = (orient, self.collapsed)
+        if key == getattr(self, "layout_key", None):
+            return
+        self.layout_key, self.orient = key, orient
+        for wid in (self.stripe, self.body, self.arrow):
+            wid.pack_forget()
+        side = orient
+        vertical = orient in ("left", "right")
+        self.stripe.pack(side=side, fill="y" if vertical else "x")
+        if self.collapsed:
+            self.arrow.configure(width=24 if vertical else 40, height=40 if vertical else 18)
+            self.arrow.pack(side=side, fill="y" if vertical else "x", expand=True)
+        else:
+            pad = {"left": ((10, 12), 6), "right": ((12, 10), 6), "top": (12, (8, 6)), "bottom": (12, (6, 8))}
+            self.body.pack(side=side, padx=pad[orient][0], pady=pad[orient][1])
+        self.draw_arrow()
+
+    def draw_arrow(self):
+        """Doppelpfeil in Aufklapp-Richtung: weg vom Rand."""
+        cv = self.arrow
+        if not cv.winfo_exists():
+            return
+        cv.delete("all")
+        W, H = max(cv.winfo_width(), int(cv.cget("width"))), max(cv.winfo_height(), int(cv.cget("height")))
+        cx, cy, s = W / 2, H / 2, 4
+        d = {"left": (1, 0), "right": (-1, 0), "top": (0, 1), "bottom": (0, -1)}[self.orient or "left"]
+        for off in (-4, 4):                      # zwei Winkel nebeneinander bzw. übereinander
+            if d[0]:
+                x = cx + off * d[0]
+                pts = (x - s * d[0], cy - s * 1.5, x + s * d[0], cy, x - s * d[0], cy + s * 1.5)
+            else:
+                y = cy + off * d[1]
+                pts = (cx - s * 1.5, y - s * d[1], cx, y + s * d[1], cx + s * 1.5, y - s * d[1])
+            cv.create_line(*pts, fill=self.color, width=2.5, capstyle="round", joinstyle="round")
 
     def refresh(self):
         """Sofort neu zeichnen (z. B. direkt nach dem Start einer Erfassung)."""
@@ -4009,7 +4056,38 @@ class Overlay:
             self.job = None
         if self.is_open():
             self.win.destroy()
-        self.win, self.key = None, None
+        self.win, self.key, self.layout_key = None, None, None
+
+    # ---------- Bildschirmbereich
+    def work_area(self, x, y):
+        """Arbeitsbereich (ohne Taskleiste) des Bildschirms, auf dem der Punkt liegt."""
+        w = self.win
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class MONITORINFO(ctypes.Structure):
+                    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+                u = ctypes.windll.user32
+                u.MonitorFromPoint.restype = ctypes.c_void_p
+                u.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+                u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+                mon = u.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)    # MONITOR_DEFAULTTONEAREST
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if mon and u.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                    r = mi.rcWork
+                    return r.left, r.top, r.right, r.bottom
+            except Exception:
+                pass
+            sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+            return 0, 0, sw, sh - 48
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        if sys.platform == "darwin":
+            return 0, 25, sw, sh - 80            # Menüleiste oben, Dock unten
+        return 0, 0, sw, sh - 48
 
     # ---------- Verschieben mit der rechten Maustaste (Position wird gemerkt)
     def drag_start(self, ev):
@@ -4017,27 +4095,50 @@ class Overlay:
         self.win.configure(cursor="fleur")
 
     def drag_move(self, ev):
-        if not getattr(self, "drag", None):
+        if not self.drag:
             return
         dx, dy = self.drag
         self.win.geometry(f"+{ev.x_root - dx}+{ev.y_root - dy}")
 
     def drag_end(self, ev):
-        if not getattr(self, "drag", None):
+        if not self.drag:
             return
         self.drag = None
         self.win.configure(cursor="hand2")
         w = self.win
         w.update_idletasks()
-        # gemerkt wird die linke untere Ecke: von dort wächst die Anzeige beim Auf-/Zuklappen
-        pos = [w.winfo_x(), w.winfo_y() + w.winfo_height()]
+        x, y, ww, wh = w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()
+        L, T, R, B = self.work_area(x + ww / 2, y + wh / 2)
+        dist = {"left": x - L, "right": R - (x + ww), "top": y - T, "bottom": B - (y + wh)}
+        near = {e: d for e, d in dist.items() if d <= self.SNAP}   # nah dran oder schon darüber hinaus
+        edge = min(near, key=lambda e: near[e]) if near else "free"
+        # Anker: links/rechts -> X-Kante und untere Kante; oben/unten -> linke Kante und Y-Kante
+        if edge == "left":
+            pos = {"edge": edge, "x": L, "y": y + wh}
+        elif edge == "right":
+            pos = {"edge": edge, "x": R, "y": y + wh}
+        elif edge == "top":
+            pos = {"edge": edge, "x": x, "y": T}
+        elif edge == "bottom":
+            pos = {"edge": edge, "x": x, "y": B}
+        else:
+            pos = {"edge": edge, "x": x, "y": y + wh}
+        # in einer Ecke auch die andere Richtung an den Rand ziehen
+        if edge in ("top", "bottom"):
+            pos["x"] = L if dist["left"] <= self.SNAP else R - ww if dist["right"] <= self.SNAP else x
+        if edge in ("left", "right", "free"):
+            pos["y"] = B if dist["bottom"] <= self.SNAP else T + wh if dist["top"] <= self.SNAP \
+                else pos["y"]
         try:
             last = load_json(LAST_FILE, {})
             last["overlay_pos"] = pos
             save_json(LAST_FILE, last)
         except Exception:
             pass
+        if edge in ("top", "bottom") and self.collapsed:   # Breite statt Höhe festhalten
+            self.fixed_w = ww
         self.key = None
+        self.layout()
         self.place()
 
     def drag_reset(self, ev=None):
@@ -4050,17 +4151,22 @@ class Overlay:
         except Exception:
             pass
         self.key = None
+        self.layout()
         self.place()
 
     def saved_pos(self):
-        """Gemerkte Position (links, unten) – nur wenn sie noch auf einem Bildschirm liegt."""
+        """Gemerkte Position {edge, x, y} – nur wenn sie noch auf einem Bildschirm liegt.
+        Ältere Form [links, unten] gilt als freie Position."""
         pos = load_json(LAST_FILE, {}).get("overlay_pos")
-        if not (isinstance(pos, list) and len(pos) == 2):
+        if isinstance(pos, list) and len(pos) == 2:
+            pos = {"edge": "free", "x": pos[0], "y": pos[1]}
+        if not (isinstance(pos, dict) and {"edge", "x", "y"} <= set(pos)):
             return None
         x0, y0, x1, y1 = virtual_screen(self.win)
-        x, b = pos
-        return (x, b) if x0 - 20 <= x <= x1 - 60 and y0 + 30 <= b <= y1 + 20 else None
+        ok = x0 - 20 <= pos["x"] <= x1 + 20 and y0 - 20 <= pos["y"] <= y1 + 20
+        return pos if ok else None
 
+    # ---------- Klick, Maus darüber, Auf-/Zuklappen
     def click(self, ev=None):
         if self.collapsed:                       # zusammengeschoben: Klick klappt nur auf
             self.expand()
@@ -4092,10 +4198,10 @@ class Overlay:
     def collapse(self):
         if self.collapsed or not self.is_open():
             return
-        self.fixed_h = self.win.winfo_height()   # Höhe der vollen Anzeige beibehalten
+        # Ausdehnung entlang des Rands beibehalten (Höhe bzw. Breite der vollen Anzeige)
+        self.fixed_h, self.fixed_w = self.win.winfo_height(), self.win.winfo_width()
         self.collapsed, self.hover_opened = True, False
-        self.body.pack_forget()
-        self.arrow.pack(side="left", fill="y")
+        self.layout()
         self.place()
 
     def expand(self):
@@ -4103,9 +4209,8 @@ class Overlay:
         if not self.collapsed or not self.is_open():
             return
         self.collapsed = False
-        self.arrow.pack_forget()
-        self.body.pack(side="left", padx=(10, 12), pady=6)
         self.win.geometry("")                    # wieder natürliche Größe
+        self.layout()
         self.place()
 
     @staticmethod
@@ -4146,48 +4251,51 @@ class Overlay:
             self.l2.configure(text=self.short(sel.get("task", "–"), 50))
             el = int((datetime.now() - datetime.fromisoformat(st["start"])).total_seconds())
             self.lt.configure(text=f"{el // 3600}:{el % 3600 // 60:02d}:{el % 60:02d}", fg=Picker.ACCENT)
-            self.stripe.configure(bg=Picker.ACCENT)
+            color = Picker.ACCENT
         else:
             self.l1.configure(text="Keine Erfassung")
             self.l2.configure(text=f"{hk} oder Klick = starten" if hk else "Klick = starten")
             self.lt.configure(text="", fg="#8a948a")
-            self.stripe.configure(bg="#b8c0b8")
+            color = "#b8c0b8"
+        self.stripe.configure(bg=color)
+        if color != self.color:
+            self.color = color
+            self.draw_arrow()
+        self.layout()
         self.place()
         self.job = self.root.after(1000, self.tick)
 
     def place(self):
-        """Unten links in den freien Arbeitsbereich (über der Taskleiste bzw. dem Dock) – oder an die
-        mit der rechten Maustaste gewählte Stelle."""
+        """An die gemerkte Stelle (bzw. Standard unten links) – je nach Rand so verankert, dass die
+        Anzeige vom Rand weg aufklappt."""
         w = self.win
-        if getattr(self, "drag", None):          # während des Verschiebens nicht dazwischenfunken
+        if self.drag:                            # während des Verschiebens nicht dazwischenfunken
             return
         w.update_idletasks()
         ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
-        if self.collapsed and getattr(self, "fixed_h", 0) > wh:
-            wh = self.fixed_h
-        left, bottom = 0, w.winfo_screenheight()
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                from ctypes import wintypes
-                r = wintypes.RECT()
-                if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):   # SPI_GETWORKAREA
-                    left, bottom = r.left, r.bottom
-            except Exception:
-                bottom -= 48
-        elif sys.platform == "darwin":
-            bottom -= 80                         # Platz für das Dock
-        else:
-            bottom -= 48
-        x, y = left + 12, bottom - wh - 12
         pos = self.saved_pos()
-        if pos:
-            x, y = pos[0], pos[1] - wh
+        edge = pos["edge"] if pos else "default"
+        if self.collapsed:                       # entlang des Rands so lang wie die volle Anzeige
+            if edge in ("top", "bottom"):
+                ww = max(ww, getattr(self, "fixed_w", 0))
+            else:
+                wh = max(wh, getattr(self, "fixed_h", 0))
+        if not pos:
+            L, T, R, B = self.work_area(0, w.winfo_screenheight() - 10)
+            x, y = L + 12, B - wh - 12
+        elif edge == "right":
+            x, y = pos["x"] - ww, pos["y"] - wh
+        elif edge == "top":
+            x, y = pos["x"], pos["y"]
+        elif edge == "bottom":
+            x, y = pos["x"], pos["y"] - wh
+        else:                                    # links oder frei: linke untere Ecke
+            x, y = pos["x"], pos["y"] - wh
         key = (x, y, ww, wh, self.collapsed)
         if key != self.key:
             self.key = key
             size = f"{ww}x{wh}" if self.collapsed else ""
-            w.geometry(f"{size}+{x}+{y}")
+            w.geometry(f"{size}+{int(x)}+{int(y)}")
 
 
 # =========================================================================== Taste
