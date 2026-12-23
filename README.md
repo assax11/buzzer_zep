@@ -1,6 +1,8 @@
 # timeBuzzer Zeiterfassung
 
 Eigenes Python-Programm für den **timeBuzzer** (Dreh-/Drückknopf), unabhängig von der Hersteller-App.
+Alternativ mit einem **Drehknopf mit Display** (VIEWE UEDX24240013-MD50E, Firmware in `buzzer_knopf/`);
+welches Gerät angeschlossen ist, erkennt das Programm selbst.
 Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-Datei
 (z. B. zum späteren Übertrag nach ZEP).
 
@@ -8,10 +10,14 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
 
 - **Drücken:** Projekt wählen → Vorgang wählen → Erfassung startet (LED grün, kurzes Info-Popup)
 - **Erneut drücken:** fortsetzen / beenden und behalten / beenden und löschen –
-  Datum, Von, Bis, Einsatzort (Remote / DE – außer Haus) und Bemerkung editierbar
+  Datum, Von, Bis, Dauer (rechnen sich gegenseitig nach), Einsatzort (Remote / DE – außer Haus) und
+  Bemerkung editierbar
 - **Doppelklick:** Übersicht *Tag* (Zeitstrahl, Buchungen je Projekt) bzw. *Monat* mit Kreisgrafik;
   mit ◀ ▶ (Maus) durch die erfassten Tage/Monate blättern. Zeitstrahl: Maus über einem Block zeigt
   von–bis, Dauer und Bemerkung; Klick markiert die zugehörige Zeile in der Tabelle
+- **Drehknopf mit Display (optional):** zeigt Projekt, Vorgang, Laufzeit und Restbudget, in den Listen
+  den aktuellen Eintrag; der Ring am Displayrand übernimmt die LED-Farben. Braucht `pyserial`. Umstecken
+  im Betrieb geht; sind beide Geräte angeschlossen, hat der Drehknopf Vorrang.
 - **Ohne Hardware – Taste statt Knopf:** `"hotkey": "F10"` (Standard) wirkt überall wie ein Druck auf
   den Drehknopf, auch wenn ein anderes Programm vorne ist: einmal = Erfassung starten/beenden,
   zweimal schnell = Übersicht. In den Popups dann Pfeiltasten, Enter und Esc. Andere Tasten z. B.
@@ -106,6 +112,10 @@ funktioniert alles, nur mit kantigeren Rändern).
 Für den ZEP-Übertrag zusätzlich `pip install playwright` (nutzt den installierten Edge/Chrome,
 kein Browser-Download nötig).
 
+Für den Drehknopf mit Display zusätzlich `pip install pyserial` und einmalig die Firmware aufspielen
+(siehe `buzzer_knopf/README.md`); `--learn` ist dafür nicht nötig. `knopf.py` muss neben `buzzer_zep.py`
+liegen. Verbindungstest: Programm beenden, dann `python knopf.py`.
+
 Weitere Aufrufe: `--listen` zeigt die rohen MIDI-Events mit Zeitstempel.
 
 ### Autostart
@@ -131,6 +141,8 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 |---|---|---|
 | `button` | – (per `--learn`) | Welches MIDI-Signal der Druck auf den Knopf ist, z. B. `{"type": "control_change", "number": 82, "press_min": 64}`. Wird mit `python buzzer_zep.py --learn` eingetragen. Ohne `button` startet das Programm nur, wenn `hotkey` gesetzt ist. |
 | `midi_name` | `"timeBuzzer"` | Teil des MIDI-Gerätenamens, nach dem gesucht wird. |
+| `knob` | `true` | Drehknopf mit Display verwenden, wenn er angeschlossen ist. `false` = nicht danach suchen. |
+| `knob_port` | – (automatisch) | Fester Anschluss des Drehknopfs, z. B. `"COM5"` oder `"/dev/cu.usbmodem11401"`. Nur nötig, wenn die Suche ein anderes ESP32-Board stört. |
 | `hotkey` | `"F10"` | Globale Taste, die wie ein Knopfdruck wirkt (einmal/doppelt). Auch mit Zusatztasten, z. B. `"ctrl+alt+z"`, `"F9"`; `""` = aus. Erlaubt: `ctrl`/`strg`, `alt`, `shift`, `win`/`cmd` + `F1`–`F24`, Buchstabe, Ziffer, `home`, `end`, `insert`, `pause` (nur Windows). |
 | `hotkey_with_hardware` | `false` | `false` = Taste nur belegen, solange kein timeBuzzer angeschlossen ist (sobald er steckt, ist z. B. F10 wieder für andere Programme frei; nach dem Abziehen wieder aktiv). `true` = Taste immer belegen. |
 | `overlay` | `true` | Ohne angeschlossenen timeBuzzer immer, mit timeBuzzer während einer Erfassung: kleine Einblendung unten links über der Taskleiste mit Projekt, Vorgang und Laufzeit (bzw. „Keine Erfassung“). Klick darauf = Knopfdruck, Doppelklick = Übersicht. `false` = aus. |
@@ -144,7 +156,7 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | Option | Standard | Bedeutung |
 |---|---|---|
 | `wheel_step` | `1` | Rasten pro Listenschritt (2 = langsamer). |
-| `wheel_accel` | `true` | Schnelles Drehen springt 2–3 Einträge pro Raste. |
+| `wheel_accel` | `true` | Schnelles Drehen springt 2–3 Einträge pro Raste (nur timeBuzzer; Drehknopf mit Display: immer 1 Raste = 1 Eintrag). |
 | `wheel_invert` | `false` | Drehrichtung umkehren. |
 
 ### Popups und Zeitüberschreitungen
@@ -209,6 +221,8 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | Datei | Inhalt | im Repo |
 |---|---|---|
 | `buzzer_zep.py` | das Programm | ja |
+| `knopf.py` | Anbindung des Drehknopfs mit Display | ja |
+| `buzzer_knopf/` | Firmware für den Drehknopf (PlatformIO) | ja |
 | `config.example.json` / `config.json` | Einstellungen | nur Beispiel |
 | `projects.example.json` / `projects.json` | Projekte und Vorgänge | nur Beispiel |
 | `buchungen.csv` | Buchungen (`;`-getrennt, Excel-tauglich) | nein |

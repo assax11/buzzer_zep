@@ -3,3 +3,4 @@ python-rtmidi>=1.5   # Windows: fertige Pakete nur bis Python 3.12
 playwright>=1.40   # optional: nur für „An ZEP übertragen“
 pillow>=10   # optional: glatte Kreisgrafiken unter Windows
 pynput>=1.7   # optional, nur Linux: Taste (hotkey); Windows/macOS brauchen es nicht
+pyserial>=3.5   # optional: Drehknopf mit Display (VIEWE)

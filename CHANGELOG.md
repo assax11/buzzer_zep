@@ -1,6 +1,24 @@
 # Changelog
 
-## Noch nicht veröffentlicht
+## Release 0.8 – 23.12.2026
+
+Änderungen seit Release 0.71.
+
+### Neu: Drehknopf mit Display (VIEWE UEDX24240013-MD50E)
+- Neben dem timeBuzzer läuft jetzt auch ein Drehknopf mit rundem Display (ESP32-C3, USB-C).
+  Die Firmware liegt in `buzzer_knopf/`, Aufspielen siehe `buzzer_knopf/README.md`.
+- **Automatische Erkennung:** Das Programm nutzt, was angeschlossen ist, auch beim Umstecken im
+  laufenden Betrieb. Sind beide da, hat der Drehknopf Vorrang. Am timeBuzzer ändert sich nichts.
+- **Anzeige:** Projekt, Vorgang, Restbudget und Laufzeit mit Sekunden; in den Auswahllisten der
+  aktuelle Eintrag mit den Symbolen des Programms (✕ ✔ ← ▶ ↩).
+- **Ring:** Farben wie beim timeBuzzer, bei laufender Erfassung mit umlaufendem Licht.
+- 1 Raste = 1 Zeile; die Beschleunigung (`wheel_accel`) gilt nur für den timeBuzzer.
+- Neue Optionen `knob` und `knob_port`. Zusätzlich nötig: `pip install pyserial`.
+- Bekannt: Beim Blättern in der Projektauswahl kann der Drehknopf vereinzelt noch haken.
+
+### Neu: Dauer im Beenden-Popup
+- Neben Von und Bis steht jetzt die Dauer in Stunden (`1,25` oder `1:15`). Die Felder rechnen sich
+  gegenseitig nach, wie im Bearbeiten-Dialog.
 
 ### Neu: Faktura je Tag in der Monatsübersicht
 - Balkengrafik unter der Projekttabelle: je Tag ein gestapelter Balken – fakturierbar (grün) unten,

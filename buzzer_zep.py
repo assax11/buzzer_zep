@@ -47,6 +47,11 @@ from pathlib import Path
 
 import mido
 
+try:
+    import knopf                      # VIEWE-Drehknopf mit Display (optional)
+except ImportError:
+    knopf = None
+
 BASE = Path(__file__).resolve().parent
 CONFIG_FILE = BASE / "config.json"
 PROJECTS_FILE = BASE / "projects.json"
@@ -294,6 +299,8 @@ class Led:
     def set(self, r, g, b):
         if not self.port:
             return
+        if hasattr(self.port, "set_color"):      # Drehknopf mit Display: Ring am Displayrand
+            return self.port.set_color(r, g, b)
         try:
             for seg in range(3):
                 for i, v in enumerate((r, g, b)):
@@ -4321,7 +4328,10 @@ class App:
         BACKUP_KEEP = int(cfg.get("backup_keep", BACKUP_KEEP))
         self.button = cfg.get("button")
         hotkey = cfg.get("hotkey", "F10")
-        if not self.button and not hotkey:
+        self.knob = None                         # VIEWE-Drehknopf mit Display (config "knob")
+        if cfg.get("knob", True) and knopf and knopf.serial:
+            self.knob = knopf.Knob(cfg.get("knob_port") or None, log)
+        if not self.button and not hotkey and not self.knob:
             sys.exit("Kein Knopf konfiguriert – zuerst --learn ausführen oder \"hotkey\" setzen.")
         self.key_q = queue.Queue()
         self.hotkey = None
@@ -4342,11 +4352,18 @@ class App:
         self.pin = self.pout = self.port_name = None
         self.next_connect = self.last_check = self.last_press = 0.0
         self.wheel_last, self.wheel_acc, self.wheel_time = None, 0, 0.0
+        self.view_at, self.view_key, self.view_info = 0.0, None, {}
         if not self.projects:
             sys.exit("projects.json fehlt oder enthält keine Projekte.")
+        if self.knob:
+            self.knob.start()
 
-    # ---------- MIDI-Verbindung
+    # ---------- Verbindung: Drehknopf mit Display (hat Vorrang) oder timeBuzzer (MIDI)
     def connect(self):
+        if self.knob and self.knob.connected.is_set():
+            self.waiting_logged = False
+            self.pin = self.knob
+            return self.connected(f"Drehknopf an {self.knob.name_used}", self.knob)
         if time.monotonic() < self.next_connect:
             return
         self.next_connect = time.monotonic() + 3
@@ -4360,10 +4377,15 @@ class App:
             return
         self.waiting_logged = False
         self.pin = mido.open_input(name)
-        self.update_hotkey()
         out = find_port(mido.get_output_names(), needle)
-        self.pout = mido.open_output(out) if out else None
+        self.connected(name, mido.open_output(out) if out else None)
+
+    def connected(self, name, pout):
+        self.update_hotkey()
+        self.pout = pout
         self.port_name, self.led = name, Led(self.pout)
+        self.view_key = None
+        self.wheel_last, self.wheel_acc = None, 0
         log(f"Verbunden mit {name}")
         st = load_json(STATE_FILE, {})
         if st.get("start"):
@@ -4389,7 +4411,8 @@ class App:
     def disconnect(self):
         for p in (self.pin, self.pout):
             try:
-                p and p.close()
+                if p and p is not self.knob:     # der Drehknopf verbindet sich selbst neu
+                    p.close()
             except Exception:
                 pass
         self.pin = self.pout = None
@@ -4412,8 +4435,14 @@ class App:
             else:
                 for msg in self.pin.iter_pending():
                     self.handle(msg)
-                if time.monotonic() - self.last_check > 5:
+                if self.pin is self.knob:
+                    if not self.knob.connected.is_set():
+                        raise OSError("Drehknopf getrennt")
+                    self.update_view()
+                elif time.monotonic() - self.last_check > 5:
                     self.last_check = time.monotonic()
+                    if self.knob and self.knob.connected.is_set():
+                        raise OSError("Wechsel zum Drehknopf")
                     if self.port_name not in mido.get_input_names():
                         raise OSError("Gerät getrennt")
             if self.pulse_job is None and self.cfg.get("idle_pulse", True) and self.is_idle():
@@ -4425,9 +4454,10 @@ class App:
                 log("Popup geschlossen (Zeitüberschreitung)")
                 self.picker.timeout()
         except OSError as e:
-            log(f"MIDI-Verbindung verloren ({e})")
+            log(f"Verbindung zum Knopf beendet ({e})")
             self.disconnect()
-        self.root.after(20, self.poll)
+        # in offenen Listen öfter nachsehen, damit schnelles Drehen Zeile für Zeile ankommt
+        self.root.after(8 if self.picker.is_open() or self.overview.is_open() else 20, self.poll)
 
     def focus_popup(self):
         """Nach der Taste: offenes Popup nach vorn holen, damit Pfeiltasten/Enter/Esc sofort wirken."""
@@ -4446,9 +4476,82 @@ class App:
                 pass
         self.wheel_last = None
 
+    # ---------- Anzeige auf dem Drehknopf
+    def update_view(self):
+        """Zustand an das Display melden. Auswahl und Zustandswechsel sofort, Zahlen (Restbudget,
+        Tagessumme; lesen die CSV) nur bei Wechseln und einmal je Minute."""
+        now = time.monotonic()
+        if self.picker.is_open():
+            p = self.picker
+            i = p.current()
+            text = p.items[i][0]
+            title = p.title_lbl.cget("text").replace(" erfasst", "")
+            badge = p.badge(p.items[i][1]) if p.badge and isinstance(p.items[i][1], dict) else None
+            sel = [k for k in p.order if p.selectable(k)]
+            cur = p.tree.selection()
+            self.view_key = "list"
+            if isinstance(text, tuple):          # Projekt: Nummer nach oben, Name groß
+                if text[0] == "✕":               # „Abbrechen“: Symbol zum Text, Überschrift bleibt
+                    text = " ".join(text)
+                else:
+                    title, text = knopf.clean(text[0]) or title, text[1]
+            text = text.split("   [")[0]         # ohne Pfad
+            return self.knob.show("list", title, text,
+                                  badge[0] if badge else "", badge[1] if badge else "", 0,
+                                  sel.index(cur[0]) if cur and cur[0] in sel else 0, len(sel))
+        if self.overview.is_open():
+            self.view_key = "info"
+            return self.knob.show("info", "", "Übersicht am PC", "Drücken = zu")
+        if now - self.view_at < 0.25 and self.view_key == "state":
+            return
+        self.view_at = now
+        st = load_json(STATE_FILE, {})
+        sel = st.get("sel", {})
+        key = (st.get("start"), sel.get("task_id"), f"{datetime.now():%Y-%m-%d %H:%M}")
+        if key != self.view_info.get("key") or self.view_key != "state":
+            info = {"key": key, "foot": "", "level": ""}
+            try:
+                if st.get("start"):
+                    b = task_budgets()[0].get(str(sel.get("task_id")))
+                    if b:
+                        h = (datetime.now() - datetime.fromisoformat(st["start"])).total_seconds() / 3600
+                        b = dict(b, rest=round(b["rest"] - h, 1))      # laufende Zeit schon abgezogen
+                        info.update(foot=f"Rest {fmt_num(b['rest'])} h", level=budget_level(b))
+                else:
+                    today = datetime.now().date()
+                    info["foot"] = "Heute " + fmt_h(sum(b["hours"] for b in load_bookings()[0]
+                                                        if b["date"] == today))
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                log(f"Anzeige am Drehknopf unvollständig: {e}")
+            self.view_info = info
+        self.view_key = "state"
+        info = self.view_info
+        if st.get("start"):
+            code, desc = split_name(sel.get("project", ""))
+            start = datetime.fromisoformat(st["start"])
+            # Startzeit statt laufender Sekunden vergleichen: der Knopf zählt selbst weiter
+            view = ("run", code or desc, sel.get("task", ""), info["foot"], info["level"], st["start"], key[2])
+            if view != getattr(self, "view_run", None) or self.knob.view is None or self.knob.view[0] != "run":
+                self.view_run = view
+                self.knob.show(*view[:5], max(0, (datetime.now() - start).total_seconds()))
+        else:
+            self.knob.show("idle", "Bereit", "Drücken zum Starten", info["foot"])
+
+    def show_booked(self, sel, duration):
+        """Während des Bestätigungsblinkens dieselbe Anzeige wie bei laufender Erfassung (das Blinken
+        hält update_view an; ohne dies bliebe solange die Rückfrage stehen)."""
+        if not self.knob or self.pin is not self.knob:
+            return
+        code, desc = split_name(sel.get("project", ""))
+        self.view_run = None                     # scheitert das Buchen: Anzeige neu schicken
+        self.knob.show("run", code or desc, sel.get("task", ""), self.view_info.get("foot", ""),
+                       self.view_info.get("level", ""), max(0, duration.total_seconds()))
+
     # ---------- Eingaben
     def handle(self, msg):
-        if is_button(msg, self.button):
+        if msg.type == "knob_turn":
+            self.turn(msg.delta, accel=False)    # 1 Raste = 1 Zeile, auch bei schnellem Drehen
+        elif msg.type == "knob_press" or is_button(msg, self.button):
             now = time.monotonic()
             if now - self.last_press >= self.cfg.get("bounce_s", 0.08):   # nur Prellen filtern
                 self.last_press = now
@@ -4484,6 +4587,10 @@ class App:
             return
         d = (value - self.wheel_last + 64) % 128 - 64
         self.wheel_last = value
+        self.turn(d)
+
+    def turn(self, d, accel=True):
+        """d Rasten gedreht (rechts positiv). accel: schnelles Drehen beschleunigt (timeBuzzer)."""
         target = (self.picker if self.picker.is_open()
                   else self.overview if self.overview.is_open() and not self.overview.editing()
                   else None)
@@ -4494,7 +4601,7 @@ class App:
         # Beschleunigung: schnelles Drehen springt mehrere Einträge pro Raste
         now = time.monotonic()
         dt, self.wheel_time = now - self.wheel_time, now
-        if self.cfg.get("wheel_accel", True):
+        if accel and self.cfg.get("wheel_accel", True):
             if dt < 0.03:
                 d *= 3
             elif dt < 0.07:
@@ -4608,6 +4715,7 @@ class App:
                     if isinstance(t, dict) and on and t["id"] == last.get("task_id")), 1)
         code, desc = split_name(p.get("label") or p["name"])
         self.wheel_acc = 0
+        self.led.set(*YELLOW)                    # das Ruhe-Pulsieren kann kurz dazwischengekommen sein
         budgets, fetched = task_budgets()
 
         def badge(t):                            # Restbudget rechts neben dem Vorgang
@@ -4699,11 +4807,20 @@ class App:
                 e_dt += timedelta(days=1)
             return s_dt, e_dt
 
+        def dur_text(s_dt, e_dt):                # Dauer passend zu den angezeigten Minuten
+            mins = (e_dt.replace(second=0, microsecond=0) - s_dt.replace(second=0, microsecond=0))
+            return f"{mins.total_seconds() / 3600:.2f}".replace(".", ",")
+
         def validate(vals):
             try:
                 s_dt, e_dt = parse(vals)
             except ValueError:
                 return "Datum als TT.MM.JJJJ, Zeiten als HH:MM eingeben"
+            if vals.get("dur", "") != dur_text(s_dt, e_dt):
+                try:
+                    parse_hours(vals.get("dur", ""))
+                except ValueError:
+                    return "Dauer als Stunden eingeben (z. B. 1,25 oder 1:15)"
             if s_dt > datetime.now():
                 return "Beginn liegt in der Zukunft"
             if e_dt - s_dt > timedelta(hours=24):
@@ -4789,6 +4906,7 @@ class App:
                          fields=[("date", "Datum", defaults["date"], 11),
                                  ("from", "Von", defaults["from"], 6),
                                  ("to", "Bis", defaults["to"], 6),
+                                 ("dur", "Dauer (h)", dur_text(start, end), 6),
                                  ("loc", "Einsatzort", loc0, None, LOCATIONS),
                                  ("fakt", "Fakturierbarkeit", fakt0, None,
                                   [(fakt0, FAKT_NAMES[fakt0])] if fakt_fixed else FAKT_OPTIONS,
@@ -4797,6 +4915,28 @@ class App:
                          error_items=[("↩  Änderung verwerfen und fortsetzen", "discard")],
                          entry=note0 or self.cfg["booking"].get("default_note", ""),
                          note_warn="Noch keine Bemerkung erfasst")
+
+        def sync(target):
+            """Wie im Fenster „Buchung bearbeiten“: Datum/Von/Bis ändern -> Dauer rechnet mit;
+            Dauer ändern -> Bis rechnet mit."""
+            p = self.picker
+            if not p.is_open() or "dur" not in p.fields:
+                return
+            vals = p.values()
+            try:
+                if target == "dur":
+                    text = dur_text(*parse(vals))
+                else:
+                    text = min_to_hm((hm_to_min(vals["from"]) + round(parse_hours(vals["dur"]) * 60)) % 1440)
+            except (ValueError, IndexError):
+                return
+            if vals[target] != text:
+                p.fields[target].delete(0, "end")
+                p.fields[target].insert(0, text)
+                p._fields_changed()
+        for key in ("date", "from", "to"):
+            self.picker.fields[key].bind("<KeyRelease>", lambda ev: sync("dur"), add="+")
+        self.picker.fields["dur"].bind("<KeyRelease>", lambda ev: sync("to"), add="+")
 
     def billable_of(self, tid, act=None):
         """Fakturierbarkeit eines Vorgangs laut ZEP (True/False, None = noch unbekannt)."""
@@ -4877,6 +5017,7 @@ class App:
         self.led.set(*OFF)
         if not keep:
             return self.discard()
+        self.show_booked(sel, end - start)
         b = self.cfg["booking"]
         last = load_json(LAST_FILE, {})
         last_end = datetime.fromisoformat(last["last_end"]) if last.get("last_end") else None

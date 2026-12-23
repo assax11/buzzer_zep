@@ -22,6 +22,7 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   `projects.json` und `budget.json` aus ZEP aktualisiert; **Restbudget** in Vorgangsauswahl,
   Tagesübersicht und Beenden-Popup.
 - Läuft auf **Windows** (Hauptrechner) und **macOS**.
+- Alternativ zum timeBuzzer: **Drehknopf mit Display** (`knopf.py`, Firmware `buzzer_knopf/`), automatisch erkannt.
 
 ## 2. Anforderungen (von André, chronologisch verdichtet)
 
@@ -79,6 +80,18 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 ### Hardware (MIDI, Kanal 12 = mido-Kanal 11)
 - Drehrad CC 80 (absolut 0–127, Differenz auswerten), Berührung CC 81, LEDs CC 70–78, Knopf CC 82
   (per `--learn` ermittelt, steht in `config.json`).
+
+### Drehknopf mit Display (VIEWE UEDX24240013-MD50E, seit 23.12.)
+- ESP32-C3 + GC9A01 (240×240, sichtbar Ø 32,4 mm, Rest ist Gehäuserand); USB-seriell `303A:1001`,
+  Protokoll im Kopf von `buzzer_knopf/src/main.cpp`. PC-Seite: `knopf.py` (eigener Thread), in `App`:
+  `connect()` (Drehknopf vor MIDI), `update_view()`, `show_booked()`, `turn(accel=False)`.
+- **USB-C auf USB-C am Mac: Gerät wird nicht erkannt** (kein Strom) → USB-A-Adapter/Hub dazwischen.
+- Drehgeber: 2 Signalwechsel je Raste; er ruht an der Kante von A, darum zählt die Firmware bei
+  B-Wechseln. Vorher: Klicks mit 0 oder 2 Zeilen. Vereinzelt noch Hakler gemeldet; nächster Schritt:
+  Rohsignale mit Befehl `E` Klick für Klick aufzeichnen (Datenblatt EC11 nennt 4 Wechsel je Raste).
+- Rasten meldet eine eigene Aufgabe (`report`) mit Vorrang vor dem Zeichnen; Befehl `T` = Messwerte.
+- Einzelne Schrift neu erzeugen: `tools/schrift.py <Ordner> font_sek`; Inter 3.19 (OTF).
+- Vor dem Flashen `buzzer_zep` beenden (belegt den Port) und André fragen.
 
 ### Code-Aufbau `buzzer_zep.py` (eine Datei, ~154 KB)
 - Konstanten/Pfade: alles relativ zu `BASE` (Skriptordner): `config.json`, `projects.json`,
