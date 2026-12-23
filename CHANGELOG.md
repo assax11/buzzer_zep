@@ -12,6 +12,10 @@
   links → nach rechts, rechts → nach links, oben → nach unten, unten → nach oben. Der grüne Balken
   liegt immer am Rand (senkrecht bzw. waagerecht), der Doppelpfeil zeigt in die Aufklapp-Richtung.
   In einer Ecke rastet sie an beiden Rändern ein.
+- **Über der Taskleiste:** Zieht man sie auf die Taskleiste, rastet sie am echten Bildschirmrand ein
+  und liegt über der Taskleiste (bleibt im Vordergrund). Knapp darüber rastet sie wie bisher über
+  der Taskleiste ein. Die Ecken unten links/rechts funktionieren in beiden Fällen; in einer rechten
+  Ecke bleibt die Anzeige rechtsbündig, auch wenn der Text länger wird.
 
 ## Release 0.8 – 23.12.2026
 

@@ -4061,6 +4061,10 @@ class Overlay:
     # ---------- Bildschirmbereich
     def work_area(self, x, y):
         """Arbeitsbereich (ohne Taskleiste) des Bildschirms, auf dem der Punkt liegt."""
+        return self.areas(x, y)[0]
+
+    def areas(self, x, y):
+        """(Arbeitsbereich ohne Taskleiste, ganzer Bildschirm) des Bildschirms am Punkt."""
         w = self.win
         if sys.platform == "win32":
             try:
@@ -4078,16 +4082,16 @@ class Overlay:
                 mi = MONITORINFO()
                 mi.cbSize = ctypes.sizeof(MONITORINFO)
                 if mon and u.GetMonitorInfoW(mon, ctypes.byref(mi)):
-                    r = mi.rcWork
-                    return r.left, r.top, r.right, r.bottom
+                    r, m = mi.rcWork, mi.rcMonitor
+                    return (r.left, r.top, r.right, r.bottom), (m.left, m.top, m.right, m.bottom)
             except Exception:
                 pass
             sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-            return 0, 0, sw, sh - 48
+            return (0, 0, sw, sh - 48), (0, 0, sw, sh)
         sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
         if sys.platform == "darwin":
-            return 0, 25, sw, sh - 80            # Menüleiste oben, Dock unten
-        return 0, 0, sw, sh - 48
+            return (0, 25, sw, sh - 80), (0, 0, sw, sh)    # Menüleiste oben, Dock unten
+        return (0, 0, sw, sh - 48), (0, 0, sw, sh)
 
     # ---------- Verschieben mit der rechten Maustaste (Position wird gemerkt)
     def drag_start(self, ev):
@@ -4108,27 +4112,39 @@ class Overlay:
         w = self.win
         w.update_idletasks()
         x, y, ww, wh = w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()
-        L, T, R, B = self.work_area(x + ww / 2, y + wh / 2)
-        dist = {"left": x - L, "right": R - (x + ww), "top": y - T, "bottom": B - (y + wh)}
+        work, mon = self.areas(x + ww / 2, y + wh / 2)
+        # Je Rand zwei Stufen: Rand des freien Bereichs (über der Taskleiste) oder – wenn sie auf die
+        # Taskleiste gezogen wurde – der echte Bildschirmrand (dann liegt sie über der Taskleiste).
+        dist, line = {}, {}
+        for i, e in enumerate(("left", "top", "right", "bottom")):
+            sign = 1 if e in ("left", "top") else -1
+            edge_pos = {"left": x, "top": y, "right": x + ww, "bottom": y + wh}[e]
+            dw, dm = sign * (edge_pos - work[i]), sign * (edge_pos - mon[i])
+            if mon[i] != work[i] and (dm <= self.SNAP or dw <= -10):   # auf die Taskleiste gezogen
+                dist[e], line[e] = dm, mon[i]
+            else:
+                dist[e], line[e] = dw, work[i]
+        L, T, R, B = line["left"], line["top"], line["right"], line["bottom"]
         near = {e: d for e, d in dist.items() if d <= self.SNAP}   # nah dran oder schon darüber hinaus
         edge = min(near, key=lambda e: near[e]) if near else "free"
-        # Anker: links/rechts -> X-Kante und untere Kante; oben/unten -> linke Kante und Y-Kante
-        if edge == "left":
-            pos = {"edge": edge, "x": L, "y": y + wh}
-        elif edge == "right":
-            pos = {"edge": edge, "x": R, "y": y + wh}
-        elif edge == "top":
-            pos = {"edge": edge, "x": x, "y": T}
-        elif edge == "bottom":
-            pos = {"edge": edge, "x": x, "y": B}
+        # Anker-Ecke: ax = linke (l) oder rechte (r) Kante, ay = obere (t) oder untere (b) Kante.
+        # Rechts/oben bzw. in einer Ecke wird an der Randseite verankert, damit die Anzeige vom
+        # Rand weg wächst (auch wenn der Text länger wird).
+        hs = min((e for e in ("left", "right") if e in near), key=lambda e: near[e], default=None)
+        vs = min((e for e in ("top", "bottom") if e in near), key=lambda e: near[e], default=None)
+        pos = {"edge": edge}
+        if hs == "right":
+            pos.update(x=R, ax="r")
+        elif hs == "left":
+            pos.update(x=L, ax="l")
         else:
-            pos = {"edge": edge, "x": x, "y": y + wh}
-        # in einer Ecke auch die andere Richtung an den Rand ziehen
-        if edge in ("top", "bottom"):
-            pos["x"] = L if dist["left"] <= self.SNAP else R - ww if dist["right"] <= self.SNAP else x
-        if edge in ("left", "right", "free"):
-            pos["y"] = B if dist["bottom"] <= self.SNAP else T + wh if dist["top"] <= self.SNAP \
-                else pos["y"]
+            pos.update(x=x, ax="l")
+        if vs == "top":
+            pos.update(y=T, ay="t")
+        elif vs == "bottom":
+            pos.update(y=B, ay="b")
+        else:
+            pos.update(y=y + wh, ay="b")
         try:
             last = load_json(LAST_FILE, {})
             last["overlay_pos"] = pos
@@ -4234,8 +4250,10 @@ class Overlay:
             return
         if self.hidden:
             self.win.deiconify()
-            self.win.attributes("-topmost", True)
             self.hidden, self.key = False, None
+        if not self.drag:                        # über der Taskleiste: Windows holt die sonst nach vorn
+            self.win.attributes("-topmost", True)
+            self.win.lift()
         if running != self.running:              # Zustand gewechselt -> erst einmal ausgeklappt zeigen
             self.running = running
             self.hover_opened = False
@@ -4283,14 +4301,11 @@ class Overlay:
         if not pos:
             L, T, R, B = self.work_area(0, w.winfo_screenheight() - 10)
             x, y = L + 12, B - wh - 12
-        elif edge == "right":
-            x, y = pos["x"] - ww, pos["y"] - wh
-        elif edge == "top":
-            x, y = pos["x"], pos["y"]
-        elif edge == "bottom":
-            x, y = pos["x"], pos["y"] - wh
-        else:                                    # links oder frei: linke untere Ecke
-            x, y = pos["x"], pos["y"] - wh
+        else:
+            ax = pos.get("ax", "r" if edge == "right" else "l")
+            ay = pos.get("ay", "t" if edge == "top" else "b")
+            x = pos["x"] - (ww if ax == "r" else 0)
+            y = pos["y"] - (wh if ay == "b" else 0)
         key = (x, y, ww, wh, self.collapsed)
         if key != self.key:
             self.key = key
