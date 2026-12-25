@@ -2,6 +2,9 @@
 
 ## Noch nicht veröffentlicht
 
+### Drehknopf: Gehäuse
+- SolidCraft-Modell des Gehäuses mit Druck- und Montagehinweisen in `buzzer_knopf/gehaeuse/`.
+
 ### Auswahl
 - Vorgangsauswahl: Ist der zuletzt gebuchte Vorgang nicht in diesem Projekt, steht die Auswahl auf dem
   ersten eingeblendeten Vorgang (bisher landete sie auf „zurück", wenn der erste Vorgang ausgeblendet

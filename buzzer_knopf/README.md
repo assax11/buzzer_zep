@@ -27,5 +27,6 @@
 | Drehen falsch herum / springt zu viel oder zu wenig | `ENC_INVERT`, `ENC_STEPS_PER_DETENT` in `include/config.h` |
 
 ## Aufbau
+- `gehaeuse/` SolidCraft-Modell des Gehäuses, Druck- und Montagehinweise
 - `include/config.h` Pins und Stellschrauben, `src/ui.cpp` Anzeige, `src/main.cpp` Eingaben und Protokoll
 - `include/fonts.h` erzeugte Schriften (Inter, SIL OFL 1.1, Lizenz in `include/OFL.txt`), neu erzeugen mit `tools/schrift.py`

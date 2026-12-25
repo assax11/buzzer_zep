@@ -222,7 +222,7 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 |---|---|---|
 | `buzzer_zep.py` | das Programm | ja |
 | `knopf.py` | Anbindung des Drehknopfs mit Display | ja |
-| `buzzer_knopf/` | Firmware für den Drehknopf (PlatformIO) | ja |
+| `buzzer_knopf/` | Firmware für den Drehknopf (PlatformIO), Gehäuse zum Drucken in `gehaeuse/` (SolidCraft) | ja |
 | `config.example.json` / `config.json` | Einstellungen | nur Beispiel |
 | `projects.example.json` / `projects.json` | Projekte und Vorgänge | nur Beispiel |
 | `buchungen.csv` | Buchungen (`;`-getrennt, Excel-tauglich) | nein |

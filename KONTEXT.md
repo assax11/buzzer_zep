@@ -91,6 +91,7 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   Rohsignale mit Befehl `E` Klick für Klick aufzeichnen (Datenblatt EC11 nennt 4 Wechsel je Raste).
 - Rasten meldet eine eigene Aufgabe (`report`) mit Vorrang vor dem Zeichnen; Befehl `T` = Messwerte.
 - Einzelne Schrift neu erzeugen: `tools/schrift.py <Ordner> font_sek`; Inter 3.19 (OTF).
+- Gehäuse: `buzzer_knopf/gehaeuse/` (SolidCraft, gedruckt und fertig; soll so bleiben).
 - Vor dem Flashen `buzzer_zep` beenden (belegt den Port) und André fragen.
 
 ### Code-Aufbau `buzzer_zep.py` (eine Datei, ~154 KB)
