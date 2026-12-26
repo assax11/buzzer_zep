@@ -2,6 +2,17 @@
 
 ## Noch nicht veröffentlicht
 
+### Drehknopf: Bild ausrichten (Firmware neu aufspielen)
+- Ohne Verbindung zeigt der Knopf „Nicht verbunden“ (bisher „Kein Kontakt“). **Drücken** öffnet ein Menü
+  mit drei Symbolen: Bild um 180° drehen, Bildschirminhalt in 10°-Schritten bis ±90° drehen (Linie mit
+  fester Skala), Zurücksetzen mit Rückfrage. Nach 5 s ohne Eingabe schließt es sich wieder.
+- Die Ausrichtung bleibt im Knopf gespeichert, auch ohne Strom und nach einem Upload.
+
+### Drehknopf: Ring
+- Das gelbe Pulsieren macht der Knopf jetzt selbst: flüssig und mit deutlich mehr Unterschied zwischen
+  hell und dunkel. Einstellbar mit `PULSE_…` in `buzzer_knopf/include/config.h`.
+- Das grüne Lauflicht läuft auch in der Rückfrage nach dem Knopfdruck und in der Übersicht weiter.
+
 ### Drehknopf: Gehäuse
 - SolidCraft-Modell des Gehäuses mit Druck- und Montagehinweisen in `buzzer_knopf/gehaeuse/`.
 

@@ -8,9 +8,11 @@
 //   PC -> Knopf   ?                            wer bist du?
 //                 E                            Rohsignale des Drehgebers (Antwort: E <µs> <Wert> ... E ende)
 //                 T                            Messwerte des Laufeffekts (Antwort: T ...)
+//                 M <n> | M P | M              Test: Menü drehen, drücken, abfragen (gilt nicht als Verbindung)
 //                 L <r> <g> <b>                Ringfarbe 0-127
 //                 S\t<mode>\t<titel>\t<text>\t<fuss>\t<level>\t<sekunden>\t<pos>\t<anzahl>
 #include <Arduino.h>
+#include <Preferences.h>
 #include <esp_timer.h>
 #include <atomic>
 #include "board.h"
@@ -80,13 +82,21 @@ static void sample(void*) {
 
 // Eigene Aufgabe mit Vorrang vor dem Zeichnen: jede Raste geht sofort einzeln an den PC. Liefe das in
 // loop(), würden sich beim schnellen Drehen Rasten anstauen und Listen mehrere Zeilen springen.
+// Ohne Verbindung gehen die Eingaben an das Menü für die Ausrichtung.
+static std::atomic<bool> linked{false};
+static std::atomic<int> menuTurns{0}, menuPresses{0};
+
 static void report(void*) {
   for (;;) {
     uint8_t e;
     // Drehung vor dem Druck melden, damit der zuletzt gewählte Eintrag bestätigt wird
     int n = turns.exchange(0);
-    if (n) Serial.printf("R %d\n", n);
-    while (xQueueReceive(presses, &e, 0)) Serial.printf("P %d\n", e);
+    if (n && linked) Serial.printf("R %d\n", n);
+    else menuTurns += n;
+    while (xQueueReceive(presses, &e, 0)) {
+      if (linked) Serial.printf("P %d\n", e);
+      else menuPresses += e;
+    }
     vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
@@ -94,8 +104,93 @@ static void report(void*) {
 // ---------------------------------------------------------------- Nachrichten vom PC
 static bool dirty = true;
 static uint32_t lastMsg = 0, runBase = 0;
-static bool linked = false;
+static bool held = false;                         // Rückfrage: Dunkelphase des grünen Blinkens übergangen
 static uint32_t frames = 0, workSum = 0, workMax = 0, gapMax = 0, statFrom = 0;   // Messwerte, µs
+// ---------------------------------------------------------------- Ausrichtung, bleibt im Flash gespeichert
+static bool flipped = false;                      // um 180° gedreht (zusätzlich zu LCD_ROTATION)
+static int tilt = 0, savedTilt = 0;               // Winkel darin, im Uhrzeigersinn
+static uint32_t menuAt = 0;                       // letzte Eingabe
+
+static void orient() {
+  lcd.setRotation((LCD_ROTATION & 4) | ((LCD_ROTATION + (flipped ? 2 : 0)) & 3));
+  ui_tilt(tilt);
+  dirty = true;
+}
+
+static void loadOrientation() {
+  Preferences p;
+  if (p.begin("knopf", true)) {                   // schlägt fehl, solange nie gespeichert wurde
+    flipped = p.getBool("gedreht", false);
+    tilt = savedTilt = constrain(p.getInt("winkel", 0), -TILT_MAX, TILT_MAX);
+    p.end();
+  }
+  orient();
+}
+
+static void saveOrientation() {
+  Preferences p;
+  if (!p.begin("knopf", false)) return;
+  if (p.getBool("gedreht", false) != flipped) p.putBool("gedreht", flipped);
+  if (p.getInt("winkel", 0) != tilt) p.putInt("winkel", tilt);
+  p.end();
+  savedTilt = tilt;
+}
+
+static void menuShow(const char* mode, int sel) {
+  view.mode = mode, view.sel = sel, view.tilt = tilt;
+  lcd.setBrightness(view.mode == "lost" ? BRIGHT_LOST : BRIGHT_ON);
+  dirty = true;
+}
+
+// lost --drücken--> menu --Symbol wählen, drücken--> 180° drehen, tilt oder confirm (Rückfrage)
+static void menu(uint32_t now) {
+  int n = menuTurns.exchange(0), p = menuPresses.exchange(0);
+  bool asking = view.mode == "confirm", open = asking || view.mode == "menu", turning = view.mode == "tilt";
+  if (!n && !p) {
+    if ((open || turning) && now - menuAt > (turning ? TILT_TIMEOUT_MS : MENU_TIMEOUT_MS)) {
+      if (turning) tilt = savedTilt, orient();
+      menuShow("lost", 0);
+    }
+    return;
+  }
+  menuAt = now;
+  if (!open && !turning) {                        // im Leerlauf zählt nur der Druck
+    if (p) menuShow("menu", 2);                   // Start in der Mitte
+    return;
+  }
+  if (n && turning) {
+    int t = constrain(tilt + n * TILT_STEP, -TILT_MAX, TILT_MAX);
+    if (t != tilt) tilt = t, orient(), menuShow("tilt", 0);
+  } else if (n) {                                 // je Bewegung ein Symbol weiter, an den Enden ist Schluss
+    static uint32_t movedAt = 0;
+    static int movedDir = 0;
+    int dir = n > 0 ? 1 : -1;
+    if (dir != movedDir || now - movedAt >= SELECT_PAUSE_MS) {
+      int sel = constrain(view.sel + dir, 1, asking ? 2 : 3);
+      if (sel != view.sel) menuShow(asking ? "confirm" : "menu", sel);
+      movedAt = now, movedDir = dir;
+    }
+  }
+  if (!p) return;
+  if (turning) {
+    saveOrientation();
+    menuShow("lost", 0);
+  } else if (asking && view.sel == 1) {
+    menuShow("menu", 3);
+  } else if (asking) {                            // zurück zur Lage aus LCD_ROTATION
+    flipped = false, tilt = 0;
+    orient();
+    saveOrientation();
+    menuShow("lost", 0);
+  } else if (view.sel == 1) {
+    if (p & 1) flipped = !flipped, orient(), saveOrientation();
+  } else if (view.sel == 3) {
+    menuShow("confirm", 1);
+  } else if (view.sel == 2) {
+    menuShow("tilt", 0);
+  }
+}
+
 static uint32_t draws = 0, drawSum = 0, pushSum = 0;
 
 static void onLine(const std::string& s) {
@@ -120,12 +215,26 @@ static void onLine(const std::string& s) {
     draws = drawSum = pushSum = 0;
     frames = workSum = workMax = gapMax = 0;
     statFrom = millis();
+  } else if (s[0] == 'M') {
+    if (linked) return;
+    if (s == "M P") menuPresses++;
+    else menuTurns += atoi(s.c_str() + 1);
+    menu(millis());
+    Serial.printf("M %s Symbol %d, gedreht %d, Winkel %d, gespeichert %d\n", view.mode.c_str(), view.sel, flipped, tilt, savedTilt);
+    return;
   } else if (s[0] == 'L') {
     int r, g, b;
     if (sscanf(s.c_str(), "L %d %d %d", &r, &g, &b) != 3) return;
     auto c = [](int v) { return (uint8_t)(constrain(v, 0, 127) * 2); };
-    if (view.r != c(r) || view.g != c(g) || view.b != c(b)) dirty = true;
-    view.r = c(r), view.g = c(g), view.b = c(b);
+    // In der Rückfrage lässt der PC den Ring grün blinken. Hier läuft stattdessen das Lauflicht durch.
+    held = view.mode == "list" && ui_ring_effect(view) == Ring::RUN && !r && !g && !b;
+    if (!held) {
+      bool pulse = ui_ring_effect(view) == Ring::PULSE;
+      bool same = view.r == c(r) && view.g == c(g) && view.b == c(b);
+      view.r = c(r), view.g = c(g), view.b = c(b);
+      // Beim Pulsieren zählt nur die Farbe, die Helligkeitsstufen vom PC lösen kein Neuzeichnen aus
+      if (!same && !(pulse && ui_ring_effect(view) == Ring::PULSE)) dirty = true;
+    }
   } else if (s[0] == 'S') {
     std::string f[9];
     size_t a = 0;
@@ -139,6 +248,7 @@ static void onLine(const std::string& s) {
     if (n < 9) return;
     bool wasRun = view.mode == "run" && f[1] == "run";
     view.mode = f[1], view.title = f[2], view.text = f[3], view.foot = f[4], view.level = f[5];
+    if (held && view.mode != "list") view.r = view.g = view.b = 0, held = false;   // Aus gilt jetzt doch
     view.seconds = atol(f[6].c_str());
     view.pos = atoi(f[7].c_str()), view.count = atoi(f[8].c_str());
     // Der PC schickt ganze Sekunden: kleine Abweichungen ignorieren, sonst springt die Anzeige
@@ -152,6 +262,11 @@ static void onLine(const std::string& s) {
   lastMsg = millis();
   if (!linked) {
     linked = true;
+    if (tilt != savedTilt) saveOrientation();     // mitten im Einstellen: Winkel übernehmen
+    if (view.mode == "tilt" || view.mode == "menu" || view.mode == "confirm") view.mode = "lost";
+    view.sel = 0;
+    menuTurns = menuPresses = 0;
+    dirty = true;
     lcd.setBrightness(BRIGHT_ON);
     Serial.print("N\n");                          // Anzeige noch einmal vollständig schicken
   }
@@ -181,7 +296,6 @@ void setup() {
   presses = xQueueCreate(16, 1);
 
   lcd.init();
-  lcd.setRotation(LCD_ROTATION);
   lcd.setBrightness(BRIGHT_LOST);
   canvas.setColorDepth(16);
   if (!canvas.createSprite(240, 240)) {           // zu wenig Speicher: 256 Farben statt nichts
@@ -189,6 +303,7 @@ void setup() {
     canvas.createSprite(240, 240);
   }
   ui_begin();
+  loadOrientation();
 
   static esp_timer_handle_t t;
   esp_timer_create_args_t a = {};
@@ -203,11 +318,13 @@ void loop() {
   readSerial();
   uint32_t now = millis();
   if (linked && now - lastMsg > LINK_TIMEOUT_MS) {
-    linked = false;
+    linked = held = false;
+    menuTurns = menuPresses = 0;
     view = View();
     lcd.setBrightness(BRIGHT_LOST);
     dirty = true;
   }
+  if (!linked) menu(now);
   bool tick = false;
   if (view.mode == "run") {
     long s = (now - runBase) / 1000;
@@ -216,7 +333,7 @@ void loop() {
     view.seconds = s;
   }
   static uint32_t lastFrame = 0;
-  bool glow = ui_ring_active(view);
+  bool glow = ui_ring_effect(view) != Ring::STILL;
   if (dirty) {
     dirty = false;
     uint32_t t0 = micros();
@@ -227,7 +344,7 @@ void loop() {
     draws++, drawSum += t1 - t0, pushSum += micros() - t1;
   } else if (tick) {
     ui_seconds(canvas, view, &lcd);
-  } else if (glow && now - lastFrame >= RING_FRAME_MS) {   // Laufeffekt: gleichmäßiger Takt, nur der Ring
+  } else if (glow && now - lastFrame >= RING_FRAME_MS) {   // Ringeffekt: gleichmäßiger Takt, nur der Ring
     lastFrame = now - lastFrame < 2 * RING_FRAME_MS ? lastFrame + RING_FRAME_MS : now;
     static uint32_t before = 0;
     uint32_t t0 = micros();

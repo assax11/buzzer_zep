@@ -17,7 +17,8 @@ Projekt und Vorgang werden am Drehrad gewählt, die Zeiten landen in einer CSV-D
   von–bis, Dauer und Bemerkung; Klick markiert die zugehörige Zeile in der Tabelle
 - **Drehknopf mit Display (optional):** zeigt Projekt, Vorgang, Laufzeit und Restbudget, in den Listen
   den aktuellen Eintrag; der Ring am Displayrand übernimmt die LED-Farben. Braucht `pyserial`. Umstecken
-  im Betrieb geht; sind beide Geräte angeschlossen, hat der Drehknopf Vorrang.
+  im Betrieb geht; sind beide Geräte angeschlossen, hat der Drehknopf Vorrang. Das Bild lässt sich am Knopf
+  drehen, solange das Programm nicht läuft (siehe `buzzer_knopf/README.md`).
 - **Ohne Hardware – Taste statt Knopf:** `"hotkey": "F10"` (Standard) wirkt überall wie ein Druck auf
   den Drehknopf, auch wenn ein anderes Programm vorne ist: einmal = Erfassung starten/beenden,
   zweimal schnell = Übersicht. In den Popups dann Pfeiltasten, Enter und Esc. Andere Tasten z. B.
@@ -178,6 +179,9 @@ starten. Achtung JSON: Texte in `"…"`, `true`/`false` klein, kein Komma nach d
 | `idle_pulse_s` | `2.5` | Dauer eines Puls-Zyklus in Sekunden. |
 | `idle_min` | `0.35` | Dunkelster Punkt des Pulsierens (0 = aus, 1 = volle Helligkeit). |
 | `idle_color` | `[127, 90, 0]` | Farbe des Pulsierens als Rot, Grün, Blau (je 0–127), Standard gelb. |
+
+Beim Drehknopf mit Display bestimmt die Firmware Takt, Farbe und Helligkeit des gelben Pulsierens
+(`PULSE_…` in `buzzer_knopf/include/config.h`).
 
 ### Buchungen (`"booking": { … }`)
 

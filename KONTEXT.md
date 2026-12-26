@@ -90,6 +90,14 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
   B-Wechseln. Vorher: Klicks mit 0 oder 2 Zeilen. Vereinzelt noch Hakler gemeldet; nächster Schritt:
   Rohsignale mit Befehl `E` Klick für Klick aufzeichnen (Datenblatt EC11 nennt 4 Wechsel je Raste).
 - Rasten meldet eine eigene Aufgabe (`report`) mit Vorrang vor dem Zeichnen; Befehl `T` = Messwerte.
+- Ring: Pulsieren (gelb, nur Ansicht `idle`) und Lauflicht (grün) rechnet der Knopf selbst (`ui_ring_effect`);
+  im Beenden-Popup ersetzt das Lauflicht dort das grüne Blinken.
+- Bild drehen: gezeichnet wird immer gerade, erst `blit()`/`tiltRow()` in `ui.cpp` drehen beim Übertragen;
+  der Ring wird unverändert kopiert. 180° macht das Display (`setRotation`). Lauflicht auch schräg ~62 Bilder/s,
+  Blättern 71 statt 52 ms je Eintrag. Gespeichert per `Preferences` (`knopf`: `gedreht`, `winkel`).
+- Menü ohne Verbindung (`menu()` in `main.cpp`): kein Touch, darum Drehen/Drücken. Start in der Mitte;
+  Rasten innerhalb 150 ms zählen als eine (gemessen: Doppelrasten 60–145 ms, kein Prellen).
+  Test ohne Drehen über die serielle Schnittstelle: `M 1`, `M -1`, `M P`, `M`.
 - Einzelne Schrift neu erzeugen: `tools/schrift.py <Ordner> font_sek`; Inter 3.19 (OTF).
 - Gehäuse: `buzzer_knopf/gehaeuse/` (SolidCraft, gedruckt und fertig; soll so bleiben).
 - Vor dem Flashen `buzzer_zep` beenden (belegt den Port) und André fragen.

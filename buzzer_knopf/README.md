@@ -9,9 +9,20 @@
 5. Einmalig in der PlatformIO-Leiste: **knopf > Custom > Original sichern**.
    Ergebnis: `original_firmware.bin` (4 MB). Zurück geht es mit **Original zurückspielen**.
 6. **knopf > General > Upload** (oder der Pfeil → unten in der Statusleiste).
-   Danach zeigt das Display „Kein Kontakt“: richtig, solange buzzer_zep nicht läuft.
+   Danach zeigt das Display „Nicht verbunden“: richtig, solange buzzer_zep nicht läuft.
 
 **Mac:** Statt der `.vbs`-Datei `timeBuzzer Stop` verwenden; der Anschluss heißt `/dev/cu.usbmodem…`.
+
+## Bild ausrichten
+Geht, solange „Nicht verbunden“ im Display steht (buzzer_zep beenden). Drücken blendet drei Symbole ein.
+Das mittlere ist ausgewählt, Drehen wechselt, Drücken bestätigt. Nach 5 Sekunden ohne Eingabe verschwinden die Symbole wieder.
+- **Links:** Bild um 180° drehen, wird sofort gespeichert.
+- **Mitte:** Bild in 10°-Schritten bis 90° nach links oder rechts kippen. Drehen, bis die Linie waagerecht
+  liegt, dann drücken. Nach 20 Sekunden ohne Eingabe gilt wieder der alte Winkel.
+- **Rechts:** Zurücksetzen, mit Rückfrage (✕ nein, ✔ ja): Bild gerade, richtig herum, wenn der USB-Anschluss nach hinten zeigt
+  (`LCD_ROTATION` in `include/config.h`).
+
+Die Ausrichtung bleibt ohne Strom und nach einem Upload erhalten.
 
 ## Wenn es klemmt
 | Problem | Abhilfe |

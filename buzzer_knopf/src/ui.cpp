@@ -107,6 +107,86 @@ static void block(G& g, const std::string& s, int maxLines, int cy, const lgfx::
 // ---------------------------------------------------------------- Übertragung
 static bool tilesValid = false;                     // false = Display weicht evtl. von den Prüfsummen ab
 
+// Drehung um beliebige Winkel: gezeichnet wird immer gerade, erst beim Übertragen wird gedreht.
+// Der Ring sieht in jeder Lage gleich aus und wird darum unverändert kopiert.
+static const int FP = 14;                           // Festkomma-Stellen
+static const int R_ALL = C - RING - 2, R_SCALE = 94;
+static int tiltR = R_ALL;                           // innerhalb dieses Radius wird gedreht
+static int tiltCos = 1 << FP, tiltSin = 0;
+
+void ui_tilt(int deg) {
+  tiltCos = lroundf(cosf(deg * (float)M_PI / 180) * (1 << FP));
+  tiltSin = lroundf(sinf(deg * (float)M_PI / 180) * (1 << FP));
+  tilesValid = false;
+}
+
+// zwei Farben mischen, w = 0..32; Kanäle liegen gespreizt in einem Wort (G in der oberen Hälfte)
+static inline uint32_t spread(uint16_t c) {
+  uint32_t v = __builtin_bswap16(c);
+  return (v | v << 16) & 0x07E0F81F;
+}
+static inline uint32_t mix(uint32_t a, uint32_t b, uint32_t w) {
+  return ((a * (32 - w) + b * w) >> 5) & 0x07E0F81F;
+}
+
+// eine Bildzeile des Displays ab x berechnen
+static void IRAM_ATTR tiltRow(const uint16_t* buf, int x, int y, int w, uint16_t* out) {
+  const int W = 2 * C, dy = y - C, d2 = tiltR * tiltR - dy * dy;
+  int half = d2 < 0 ? -1 : (int)sqrtf(d2);
+  int from = half < 0 ? x + w : std::min(x + w, std::max(x, C - half));
+  int to = half < 0 ? x + w : std::max(from, std::min(x + w, C + half + 1));
+  const uint16_t* row = buf + y * W;
+  memcpy(out, row + x, (from - x) * 2);
+  int sx = (C << FP) + tiltCos * (from - C) + tiltSin * dy;
+  int sy = (C << FP) - tiltSin * (from - C) + tiltCos * dy;
+  uint16_t* o = out + (from - x);
+  for (int i = from; i < to; i++, sx += tiltCos, sy -= tiltSin) {
+    const uint16_t* p = buf + (sy >> FP) * W + (sx >> FP);
+    uint16_t a = p[0], b = p[1], c = p[W], d = p[W + 1];
+    if (a == b && a == c && a == d) {               // einfarbige Fläche, der häufigste Fall
+      *o++ = a;
+      continue;
+    }
+    uint32_t fx = sx >> (FP - 5) & 31, fy = sy >> (FP - 5) & 31;
+    uint32_t v = mix(mix(spread(a), spread(b), fx), mix(spread(c), spread(d), fx), fy);
+    *o++ = __builtin_bswap16((uint16_t)(v | v >> 16));
+  }
+  memcpy(o, row + to, (x + w - to) * 2);
+}
+
+static bool tilted(LGFX_Sprite& g) {
+  return tiltSin && g.getBuffer() && g.getColorDepth() == lgfx::rgb565_2Byte;
+}
+
+// Rechteck des Displays (nicht der Zeichenfläche) übertragen
+static void blit(LGFX_Sprite& g, lgfx::LGFX_Device& lcd, int x, int y, int w, int h) {
+  if (!tilted(g)) {
+    lcd.setClipRect(x, y, w, h);
+    g.pushSprite(&lcd, 0, 0);
+    return;
+  }
+  static uint16_t part[2 * C * 10];
+  const int rows = sizeof part / sizeof part[0] / w;
+  lcd.clearClipRect();
+  for (int from = y; from < y + h; from += rows) {
+    int n = std::min(rows, y + h - from);
+    for (int k = 0; k < n; k++) tiltRow((const uint16_t*)g.getBuffer(), x, from + k, w, part + k * w);
+    lcd.pushImage(x, from, w, n, (const lgfx::swap565_t*)part);
+  }
+}
+
+// Rechteck der Zeichenfläche -> umschließendes Rechteck auf dem Display
+static void tiltBox(int& x, int& y, int& w, int& h) {
+  int x0 = 2 * C, y0 = 2 * C, x1 = 0, y1 = 0;
+  for (int k = 0; k < 4; k++) {
+    int dx = x + (k & 1 ? w : -1) - C, dy = y + (k & 2 ? h : -1) - C;
+    int px = C + ((tiltCos * dx - tiltSin * dy) >> FP), py = C + ((tiltSin * dx + tiltCos * dy) >> FP);
+    x0 = std::min(x0, px), y0 = std::min(y0, py), x1 = std::max(x1, px + 2), y1 = std::max(y1, py + 2);
+  }
+  x = std::max(0, x0), y = std::max(0, y0);
+  w = std::min(2 * C, x1) - x, h = std::min(2 * C, y1) - y;
+}
+
 void ui_push(LGFX_Sprite& g, lgfx::LGFX_Device& lcd) {
   static const int TW = 48, TH = 20, NX = 2 * C / TW, NY = 2 * C / TH;
   static uint32_t sums[NX * NY];
@@ -115,7 +195,7 @@ void ui_push(LGFX_Sprite& g, lgfx::LGFX_Device& lcd) {
     g.pushSprite(&lcd, 0, 0);
     return;
   }
-  lcd.startWrite();
+  uint8_t todo[NY] = {};                            // zu übertragende Kacheln des Displays, 1 Bit je Spalte
   for (int ty = 0; ty < NY; ty++)
     for (int tx = 0; tx < NX; tx++) {
       uint32_t h = 2166136261u;
@@ -126,9 +206,18 @@ void ui_push(LGFX_Sprite& g, lgfx::LGFX_Device& lcd) {
       uint32_t& old = sums[ty * NX + tx];
       if (tilesValid && old == h) continue;
       old = h;
-      lcd.setClipRect(tx * TW, ty * TH, TW, TH);
-      g.pushSprite(&lcd, 0, 0);
+      todo[ty] |= 1 << tx;
+      if (!tilted(g)) continue;
+      int x = tx * TW, y = ty * TH, w = TW, hh = TH;
+      tiltBox(x, y, w, hh);
+      if (w <= 0 || hh <= 0) continue;
+      for (int b = y / TH; b <= (y + hh - 1) / TH; b++)
+        for (int a = x / TW; a <= (x + w - 1) / TW; a++) todo[b] |= 1 << a;
     }
+  lcd.startWrite();
+  for (int ty = 0; ty < NY; ty++)
+    for (int tx = 0; tx < NX; tx++)
+      if (todo[ty] >> tx & 1) blit(g, lcd, tx * TW, ty * TH, TW, TH);
   lcd.clearClipRect();
   lcd.endWrite();
   tilesValid = true;
@@ -172,6 +261,48 @@ template <class G> static void symbol(G& g, int k, int x, int y) {
   }
 }
 
+// ---------------------------------------------------------------- Ausrichtung einstellen
+static const uint32_t YELLOW = 0xFFB400;
+
+template <class G> static void menuButton(G& g, int k, int x, int y, bool selected) {
+  auto rgb = [&](uint32_t c) { return g.color888(c >> 16, c >> 8 & 255, c & 255); };
+  g.fillSmoothCircle(x, y, 24, rgb(selected ? YELLOW : GREY));
+  if (!selected) g.fillSmoothCircle(x, y, 22, rgb(BG));
+  uint32_t c = rgb(selected ? BG : WHITE);
+  auto line = [&](float x0, float y0, float x1, float y1) { g.drawWideLine(x + x0, y + y0, x + x1, y + y1, 1.5f, c); };
+  if (k == 1) {                                     // zwei gegenläufige Pfeile: auf den Kopf stellen
+    line(-7, 11, -7, -11), line(-7, -11, -12, -5), line(-7, -11, -2, -5);
+    line(7, -11, 7, 11), line(7, 11, 2, 5), line(7, 11, 12, 5);
+  } else if (k == 4) {                              // nein
+    line(-8, -8, 8, 8), line(-8, 8, 8, -8);
+  } else if (k == 5) {                              // ja
+    line(-10, 1, -3, 8), line(-3, 8, 10, -7);
+  } else if (k == 3) {                              // Kreispfeil gegen den Uhrzeigersinn: zurücksetzen
+    g.fillArc(x, y, 14, 11, 235, 360, c);
+    g.fillArc(x, y, 14, 11, 0, 160, c);
+    g.fillTriangle(x - 4, y - 5, x - 11, y - 16, x - 15, y - 2, c);
+  } else {                                          // Bogen mit zwei Spitzen über einer Linie: kippen
+    g.fillArc(x, y + 3, 15, 12, 190, 350, c);
+    for (int m = -1; m <= 1; m += 2) g.fillTriangle(x + m * 8, y, x + m * 19, y, x + m * 13, y + 8, c);
+    line(-7, 12, 7, 12);
+  }
+}
+
+// Linie = künftige Waagerechte (dreht sich mit dem Bild), Skala außen steht fest
+template <class G> static void drawTilt(G& g, int deg) {
+  auto rgb = [&](uint32_t c) { return g.color888(c >> 16, c >> 8 & 255, c & 255); };
+  for (int a = 0; a < 360; a += 10) {
+    bool on = (a - deg + 360) % 180 == 0, big = a % 30 == 0;
+    float s = sinf(a * (float)M_PI / 180), c = cosf(a * (float)M_PI / 180), in = on ? 97 : big ? 100 : 108;
+    g.drawWideLine(C + in * c, C + in * s, C + 116 * c, C + 116 * s, on ? 2.2f : 1.0f, rgb(on ? YELLOW : big ? WHITE : GREY));
+  }
+  g.drawWideLine(C - 90, C, C + 90, C, 1.5f, rgb(WHITE));
+  char t[12];
+  snprintf(t, sizeof t, "%s%d°", deg > 0 ? "+" : deg < 0 ? "−" : "", abs(deg));
+  block(g, t, 1, 88, &fGross, 32, (lgfx::IFont*)nullptr, 0, WHITE);
+  block(g, "Drücken = OK", 1, 148, &fText, 24, (lgfx::IFont*)nullptr, 0, GREY);
+}
+
 // ---------------------------------------------------------------- Sekunden, klein hinter der Zeit
 static int base = 119;                              // Grundlinie der Zeit
 static int secX = -1, secW = 0;                     // -1 = kein Platz oder andere Ansicht
@@ -193,23 +324,48 @@ void ui_seconds(LGFX_Sprite& g, const View& v, lgfx::LGFX_Device* lcd) {
   drawSeconds(g, v);
   if (!lcd) return;
   tilesValid = false;
-  lcd->setClipRect(secX, y, secW, h);
-  g.pushSprite(lcd, 0, 0);
+  int x = secX, w = secW;
+  if (tilted(g)) tiltBox(x, y, w, h);
+  lcd->startWrite();
+  blit(g, *lcd, x, y, w, h);
   lcd->clearClipRect();
+  lcd->endWrite();
 }
 
 template <class Gfx> void ui_draw(Gfx& g, const View& v) {
   secX = -1;
+  int inner = v.mode == "tilt" ? R_SCALE : R_ALL;
+  if (inner != tiltR) tiltR = inner, tilesValid = false;
   auto rgb = [&](uint32_t c) { return g.color888(c >> 16, c >> 8 & 255, c & 255); };
   g.setTextDatum(lgfx::middle_center);
   g.fillScreen(rgb(0));
-  if (v.r || v.g || v.b) g.fillSmoothCircle(C, C, C - 1, g.color888(v.r, v.g, v.b));
+  if (ui_ring_effect(v) == Ring::PULSE)           // Ränder bleiben stehen, darum dunkelste Stufe
+    g.fillSmoothCircle(C, C, C - 1, g.color888(PULSE_R * PULSE_MIN / 255, PULSE_G * PULSE_MIN / 255, PULSE_B * PULSE_MIN / 255));
+  else if (v.r || v.g || v.b) g.fillSmoothCircle(C, C, C - 1, g.color888(v.r, v.g, v.b));
   g.fillSmoothCircle(C, C, C - 1 - RING, rgb(BG));
 
   uint32_t fc = v.level == "over" ? 0xFF6B60 : v.level == "low" ? 0xFFC247 : GREY;
   if (v.mode == "lost") {
-    block(g, "Kein Kontakt", 1, 104, &fGross, 32, &fText, 24, GREY);
-    block(g, "Zeiterfassung am PC starten", 2, 146, &fKlein, 21, (lgfx::IFont*)nullptr, 0, GREY);
+    block(g, "Nicht verbunden", 2, 86, &fGross, 34, &fText, 24, WHITE);
+    block(g, "Zeiterfassung am PC starten", 2, 154, &fText, 25, &fKlein, 21, GREY);
+  } else if (v.mode == "menu") {
+    static const char* const TITLE[] = {"", "Um 180° drehen", "Bildschirminhalt drehen", "Zurücksetzen"};
+    static const char* const HELP[] = {"", "Stellt das Bild auf den Kopf",
+                                       "In 10°-Schritten nach links oder rechts", "Bild gerade, USB-Anschluss hinten"};
+    bool two = v.sel == 2;                          // langer Titel braucht zwei Zeilen
+    block(g, TITLE[v.sel], 2, two ? 78 : 68, &fText, 24, (lgfx::IFont*)nullptr, 0, WHITE);
+    block(g, HELP[v.sel], 2, two ? 122 : 110, &fKlein, 21, (lgfx::IFont*)nullptr, 0, GREY);
+    menuButton(g, 1, C - 62, 165, v.sel == 1);
+    menuButton(g, 2, C, 187, v.sel == 2);
+    menuButton(g, 3, C + 62, 165, v.sel == 3);
+  } else if (v.mode == "confirm") {
+    block(g, "Zurücksetzen?", 1, 68, &fText, 24, (lgfx::IFont*)nullptr, 0, WHITE);
+    block(g, v.sel == 2 ? "Ja, Bild gerade, USB-Anschluss hinten" : "Nein, nichts ändern", 2, 110,
+          &fKlein, 21, (lgfx::IFont*)nullptr, 0, GREY);
+    menuButton(g, 4, C - 36, 172, v.sel == 1);
+    menuButton(g, 5, C + 36, 172, v.sel == 2);
+  } else if (v.mode == "tilt") {
+    drawTilt(g, v.tilt);
   } else if (v.mode == "run") {
     block(g, v.title, 1, 50, &fText, 24, &fKlein, 20, GREY);
     char t[16];
@@ -270,8 +426,10 @@ struct RingPixel { uint16_t index, angle; };        // angle: Bit 0-11 im Uhrzei
 static std::vector<RingPixel> ringPixels;
 static uint32_t changed[2];                         // geänderte Streifen: links, rechts
 
-bool ui_ring_active(const View& v) {
-  return RING_ANIM && v.mode == "run" && v.g && !v.r && !v.b;
+Ring ui_ring_effect(const View& v) {
+  if (RING_ANIM && v.mode != "lost" && v.g && !v.r && !v.b) return Ring::RUN;
+  if (PULSE_ANIM && v.mode == "idle" && v.r && v.g && !v.b) return Ring::PULSE;
+  return Ring::STILL;
 }
 
 static void ringInit() {
@@ -286,6 +444,26 @@ static void ringInit() {
     }
 }
 
+static void setPixel(uint16_t* buf, int index, uint16_t c) {
+  if (buf[index] == c) return;
+  buf[index] = c;
+  changed[index % (2 * C) >= C] |= 1u << (index / (2 * C * BAND));
+}
+
+static void ringPulse(LGFX_Sprite& g, uint16_t* buf, uint32_t ms) {
+  static uint32_t from = 0, last = 0;
+  if (!last || ms - last > 500) from = ms;          // nach einer Pause wieder dunkel beginnen
+  last = ms;
+  float k = 0.5f - 0.5f * cosf((ms - from) % PULSE_MS * 2 * (float)M_PI / PULSE_MS);
+  float level = (PULSE_MIN + (255 - PULSE_MIN) * k) / 255;
+  uint16_t color[8];                                // Raster wie beim Laufeffekt gegen grobe Stufen
+  for (int d = 0; d < 8; d++) {
+    auto c = [&](int full, int add) { return full ? std::min(255, (int)(full * level) + add) : 0; };
+    color[d] = __builtin_bswap16(g.color565(c(PULSE_R, d), c(PULSE_G, d / 2), c(PULSE_B, d)));
+  }
+  for (const RingPixel& p : ringPixels) setPixel(buf, p.index, color[p.angle >> 12]);
+}
+
 void ui_ring_glow(LGFX_Sprite& g, const View& v, uint32_t ms) {
   uint16_t* buf = (uint16_t*)g.getBuffer();
   if (!buf || g.getColorDepth() != lgfx::rgb565_2Byte) return;   // Notbetrieb mit 256 Farben: ohne Effekt
@@ -298,6 +476,7 @@ void ui_ring_glow(LGFX_Sprite& g, const View& v, uint32_t ms) {
       white[i] = lroundf(k * k * (3 - 2 * k) * RING_GLOW);       // weich ein- und auslaufend
     }
   }
+  if (ui_ring_effect(v) == Ring::PULSE) return ringPulse(g, buf, ms);
   // Raster gleicht die groben Farbstufen (5 Bit) aus, sonst wandern sichtbare Kanten mit
   uint16_t color[256 + 8];
   for (int w = 0; w < 256 + 8; w++) {
@@ -307,9 +486,7 @@ void ui_ring_glow(LGFX_Sprite& g, const View& v, uint32_t ms) {
   int head = (uint64_t)(ms % RING_ROUND_MS) * TURN / RING_ROUND_MS;
   for (const RingPixel& p : ringPixels) {
     uint16_t c = color[white[(head - p.angle) & (TURN - 1)] + (p.angle >> 12)];
-    if (buf[p.index] == c) continue;
-    buf[p.index] = c;
-    changed[p.index % (2 * C) >= C] |= 1u << (p.index / (2 * C * BAND));
+    setPixel(buf, p.index, c);
   }
 }
 
@@ -323,12 +500,10 @@ void ui_ring_push(LGFX_Sprite& g, lgfx::LGFX_Device& lcd) {
     int out = ceilf(sqrtf(R_OUT * R_OUT - nearest * nearest));
     int in = farthest >= R_IN ? 0 : (int)sqrtf(R_IN * R_IN - farthest * farthest);
     if (changed[0] >> k & 1) {
-      lcd.setClipRect(C - out, y, out - in + 1, BAND);
-      g.pushSprite(&lcd, 0, 0);
+      blit(g, lcd, C - out, y, out - in + 1, BAND);
     }
     if (changed[1] >> k & 1) {
-      lcd.setClipRect(C + in, y, out - in + 1, BAND);
-      g.pushSprite(&lcd, 0, 0);
+      blit(g, lcd, C + in, y, out - in + 1, BAND);
     }
   }
   changed[0] = changed[1] = 0;
