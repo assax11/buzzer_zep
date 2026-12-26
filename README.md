@@ -97,6 +97,31 @@ LEDs = CC 70–78, Knopf wird mit `--learn` angelernt.
 
 ## Installation
 
+### Windows mit Installer (empfohlen, z. B. für Kollegen)
+
+1. Auf GitHub **Code → Download ZIP** (oder das fertige Setup-ZIP) herunterladen und entpacken.
+2. Im Ordner `windows` doppelt auf **`Installieren.cmd`** klicken (Windows fragt evtl. nach, weil die
+   Datei aus dem Internet kommt → „Ausführen“). Keine Administratorrechte nötig.
+
+Der Installer
+- sucht Python 3.12 und installiert es sonst für den Benutzer (winget, sonst python.org),
+- legt die Python-Umgebung unter `%LOCALAPPDATA%\buzzer_zep\venv` an und installiert alle Pakete,
+- kopiert das Programm nach `%USERPROFILE%\Zeiterfassung` (änderbar; OneDrive-Ordner meiden),
+- legt `config.json` an (nur wenn keine da ist),
+- richtet im Startmenü den Ordner „Zeiterfassung“ (starten / beenden / Ordner) und auf Wunsch den
+  Autostart ein,
+- lernt auf Wunsch einen angeschlossenen timeBuzzer an (ohne Hardware genügt F10).
+
+Erneut ausführen = **Update**: Programmdateien werden ersetzt, eigene Daten (`config.json`,
+`projects.json`, `buchungen.csv`, …) bleiben. Fehlen neben dem Installer die Programmdateien, lädt er
+den aktuellen Stand von GitHub. Optionen: `install.ps1 -Ziel D:\Zeit -KeineVerknuepfungen -OhneFragen`.
+
+Nach der Installation: zweimal schnell F10 = Übersicht → „⇪ An ZEP“ → „Projekte & Budgets
+aktualisieren“. Im Browserfenster einmal selbst bei ZEP anmelden; danach holt das Programm die
+eigenen Projekte und Vorgänge.
+
+### Von Hand
+
 Voraussetzung: Python mit tkinter. **Windows: Python 3.12** (für `python-rtmidi` gibt es neuere fertige Pakete nicht).
 
 ```bash

@@ -217,3 +217,14 @@ ohne die Hersteller-Software. `buzzer_zep.py` ist eine eigene Python/Tk-App:
 - Prüfen, ob das tägliche Backup auf Windows anläuft (Logzeile „⛁ Sicherung angelegt“).
 - Optional: ZEP-Vorschau bekommt bei langen Vorgangsnamen einen horizontalen Scrollbalken.
 - Optional: „Backup wiederherstellen“ in der Übersicht.
+
+### Installer (Windows, 26.12.)
+- `windows/Installieren.cmd` → `windows/install.ps1` (UTF-8 **mit BOM** speichern, sonst liest Windows
+  PowerShell 5.1 die Umlaute falsch; nur PS-5.1-Syntax). Python 3.12 suchen (`py -3.12`,
+  `%LOCALAPPDATA%\Programs\Python\Python312`), sonst winget `--scope user`, sonst python.org 3.12.10
+  (`/quiet InstallAllUsers=0 Include_launcher=0`). venv fest unter `%LOCALAPPDATA%\buzzer_zep\venv`
+  (erwartet buzzer_start.vbs), requirements ohne pynput. Kopiert nur Programmdateien, config.json nur wenn
+  fehlend, beendet laufende Instanz vorher. Quelle: Skriptordner oder dessen Elternordner, sonst GitHub-ZIP
+  von main. Verknüpfungen über WScript.Shell (Startmenü „Zeiterfassung“, Autostart optional).
+  Syntaxprüfung hier: pwsh von GitHub-Releases nach /tmp/pwsh laden, Parser::ParseFile.
+  Auf Windows selbst bisher nicht ausprobiert (Stand 26.12.).

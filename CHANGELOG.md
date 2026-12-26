@@ -2,6 +2,12 @@
 
 ## Noch nicht veröffentlicht
 
+### Installer für Windows
+- `windows/Installieren.cmd` (startet `windows/install.ps1`): installiert bei Bedarf Python 3.12
+  (ohne Adminrechte), legt die Python-Umgebung mit allen Paketen an, kopiert das Programm, legt
+  `config.json` an, richtet Startmenü und Autostart ein und lernt auf Wunsch den timeBuzzer an.
+  Erneut ausführen = Update, eigene Daten bleiben.
+
 ### Drehknopf: Bild ausrichten (Firmware neu aufspielen)
 - Ohne Verbindung zeigt der Knopf „Nicht verbunden“ (bisher „Kein Kontakt“). **Drücken** öffnet ein Menü
   mit drei Symbolen: Bild um 180° drehen, Bildschirminhalt in 10°-Schritten bis ±90° drehen (Linie mit
